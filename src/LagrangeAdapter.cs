@@ -11,7 +11,7 @@ using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
 [assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.20")]
-[assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.5")]
+[assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 

@@ -575,8 +575,26 @@ internal sealed partial class LagrangeQqFileApi(LagrangeSession session, Lagrang
     }
 }
 
-internal sealed class LagrangeQqSystemApi(LagrangeSession session) : IQSystemApi
+internal sealed class LagrangeQqSystemApi(LagrangeSession session) : IQSystemApi, IQPacketApi
 {
+    public async Task<QPacketResponse> SendPacketAsync(QPacketRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        var context = session.Context;
+        if (!context.IsOnline)
+            throw new InvalidOperationException("Lagrange 适配器尚未登录。");
+
+        var packet = await context.SendPacket(new BotSsoPacket(request.Command, request.Payload.ToArray()))
+            .AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new QPacketResponse(packet.Data)
+        {
+            Sequence = packet.Sequence,
+            RetCode = packet.RetCode,
+            Extra = packet.Extra,
+        };
+    }
+
     public async Task<IReadOnlyList<QOnlineClient>> GetOnlineClientsAsync(bool noCache = false,
         CancellationToken cancellationToken = default)
     {
