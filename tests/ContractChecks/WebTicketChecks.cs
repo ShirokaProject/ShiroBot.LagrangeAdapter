@@ -15,7 +15,36 @@ internal static class WebTicketChecks
         await CheckWebCookiesAsync(bot);
         await CheckFallbackAsync(bot);
         await CheckRejectedDomainAsync(bot);
+        await CheckSharingCookiesAsync();
         Console.WriteLine("QQ web cookies, domain scoping and OIDB fallback checks passed (offline).");
+    }
+
+    private static async Task CheckSharingCookiesAsync()
+    {
+        using var ipad = BotFactory.Create(new BotConfig(), new BotAppInfo { Os = "iPadOS", CurrentVersion = "9.3.86" });
+        var calls = 0;
+        using var noHttp = new HttpClient(new ScriptedHandler(_ => throw new Exception("iPad sharing cookies should use native domain tickets.")));
+        var tickets = new LagrangeWebTickets(ipad, noHttp, _ => throw new Exception("iPad sharing cookies do not need clientKey."),
+            (domain, _) =>
+            {
+                if (domain != "connect.qq.com") throw new Exception("Sharing credential requested for wrong domain.");
+                calls++;
+                return Task.FromResult(new Dictionary<string, string> { [domain] = "ipad-share" });
+            });
+        foreach (var domain in new[] { "connect.qq.com", "cgi.connect.qq.com" })
+            if (await tickets.GetCookiesAsync(domain, default) != "uin=o0; p_uin=o0; p_skey=ipad-share")
+                throw new Exception("iPad sharing Cookie was incomplete.");
+        if (calls != 1) throw new Exception("Sharing aliases did not share the domain-ticket cache.");
+
+        using var pc = BotFactory.Create(new BotConfig());
+        using var web = new HttpClient(new ScriptedHandler(uri => uri.Host == "ssl.ptlogin2.qq.com"
+            ? Reply(HttpStatusCode.Found, "https://ptlogin2.connect.qq.com/check_sig", "skey=pc-session; Domain=.qq.com; Path=/")
+            : Reply(HttpStatusCode.OK, null, "p_skey=parent; Domain=.connect.qq.com; Path=/",
+                "p_skey=; Domain=.ptlogin2.connect.qq.com; Path=/; Max-Age=0")));
+        var pcTickets = new LagrangeWebTickets(pc, web, _ => Task.FromResult("pc-key"),
+            (_, _) => throw new Exception("A valid sharing parent-domain key should avoid fallback."));
+        if (await pcTickets.GetCookiesAsync("cgi.connect.qq.com", default) != "uin=o0; p_uin=o0; skey=pc-session; p_skey=parent")
+            throw new Exception("Parent sharing key was overwritten by login-host cookie deletion.");
     }
 
     private static async Task CheckWebCookiesAsync(BotContext bot)

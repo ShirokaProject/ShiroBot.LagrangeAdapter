@@ -2,6 +2,13 @@ using System.Reflection;
 using ContractChecks;
 using ShiroBot.LagrangeAdapter;
 
+if (args is ["--web-cookies"])
+{
+    await WebTicketChecks.Run();
+    await MusicCookieChecks.Run();
+    return;
+}
+
 if (args is ["--audit-models", var modelPath])
 {
     var types = typeof(ShiroBot.Model.QQ.QGroup).Assembly.GetTypes().Where(t =>
@@ -67,6 +74,7 @@ await TokenRelayChecks.Run();
 await HighwayUploadChecks.Run();
 await VideoMediaChecks.Run();
 await WebTicketChecks.Run();
+await MusicCookieChecks.Run();
 var adapterMetadata = typeof(LagrangeAdapter).GetCustomAttribute<ShiroBot.SDK.Core.BotAdapterAttribute>()!;
 var releaseVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
 if (adapterMetadata.Id != "lagrange" || string.IsNullOrWhiteSpace(releaseVersion) || adapterMetadata.Version != releaseVersion ||

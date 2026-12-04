@@ -24,6 +24,8 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
     private readonly SemaphoreSlim _refresh = new(1);
     private (string Key, DateTimeOffset Expires) _skey;
     private readonly Dictionary<string, (string Key, DateTimeOffset Expires)> _pskeys = new(StringComparer.Ordinal);
+    private readonly LagrangeMusicCookies _music = new(() => context.BotUin,
+        async token => fetchClientKey is null ? (await context.FetchClientKey().WaitAsync(token)).Key : await fetchClientKey(token), loginClient);
 
     internal static LagrangeWebTickets For(BotContext context) =>
         Sessions.GetValue(context, static bot => new LagrangeWebTickets(bot));
@@ -38,9 +40,18 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
         if (IsDomainOrSubdomain(domain, "pay.qq.com"))
             throw new ArgumentException("该域名禁止获取 Cookie。", nameof(domain));
 
+        if (domain == "y.qq.com") return await _music.GetCookiesAsync(token);
+
+        if (IsIPad && domain is "connect.qq.com" or "cgi.connect.qq.com")
+        {
+            var key = await GetPSKeyAsync("connect.qq.com", token);
+            var account = context.BotUin.ToString(CultureInfo.InvariantCulture);
+            return $"uin=o{account}; p_uin=o{account}; p_skey={key}";
+        }
+
         var (skey, pskey) = await TryGetWebKeysAsync(domain, token);
         token.ThrowIfCancellationRequested();
-        pskey ??= await GetPSKeyAsync(domain, token);
+        pskey ??= await GetPSKeyAsync(TicketDomain(domain), token);
         skey ??= await GetSKeyAsync(token);
         var uin = context.BotUin.ToString(CultureInfo.InvariantCulture);
         return $"uin=o{uin}; p_uin=o{uin}; skey={skey}; p_skey={pskey}";
@@ -67,7 +78,7 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
                 var keys = cookies.GetCookies(target);
                 skey = keys["skey"] is { Value.Length: > 0 } session ? session.Value : null;
                 pskey = keys.Cast<Cookie>().FirstOrDefault(cookie => cookie.Name == "p_skey" && cookie.Value.Length > 0 &&
-                    string.Equals(cookie.Domain.TrimStart('.'), domain, StringComparison.OrdinalIgnoreCase))?.Value;
+                    string.Equals(cookie.Domain.TrimStart('.'), TicketDomain(domain), StringComparison.OrdinalIgnoreCase))?.Value;
                 if (skey is not null && pskey is not null) return (skey, pskey);
 
                 if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308) ||
@@ -91,6 +102,12 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
 
     private static bool IsDomainOrSubdomain(string host, string domain) =>
         host.Equals(domain, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
+    private static string TicketDomain(string domain) => domain == "cgi.connect.qq.com" ? "connect.qq.com" : domain;
+
+    // The standalone iPad research Core adds a protocol enum member which is not
+    // present in released Core. Its AppInfo provides the platform consistently.
+    private bool IsIPad => context.AppInfo.Os?.ToLowerInvariant() is "ipad" or "ipados" or "ios";
 
     private async Task<Uri> CreateLoginUriAsync(Uri target, CancellationToken token)
     {
@@ -128,7 +145,9 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
             if (_pskeys.TryGetValue(domain, out var cached) && cached.Expires > DateTimeOffset.UtcNow)
                 return cached.Key;
 
-            var keys = fetchDomainKeys is null ? await context.FetchCookies(domain).WaitAsync(token) : await fetchDomainKeys(domain, token);
+            var keys = fetchDomainKeys is not null ? await fetchDomainKeys(domain, token)
+                : IsIPad ? await FetchIPadDomainKeys(domain, token)
+                : await context.FetchCookies(domain).WaitAsync(token);
             if (!keys.TryGetValue(domain, out var key) || string.IsNullOrEmpty(key))
                 throw new InvalidOperationException("QQ 未返回该域名的 p_skey。");
             if (_pskeys.Count >= 256) _pskeys.Clear();
@@ -139,6 +158,27 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
         {
             _refresh.Release();
         }
+    }
+
+    // Observed QQ 9.3.86 iPad PSKey contract; the modern .0 route is not equivalent.
+    private async Task<Dictionary<string, string>> FetchIPadDomainKeys(string domain, CancellationToken token)
+    {
+        var body = new ProtoWire().Text(1, domain).UInt(2, 1);
+        var envelope = new ProtoWire().UInt(1, 0x102a).UInt(2, 0).UInt(3, 0)
+            .Bytes(4, body.ToArray()).Text(6, "ios " + context.AppInfo.CurrentVersion).UInt(12, 0);
+        var response = await new LagrangeProtocol(context).Send("OidbSvcTcp.0x102a", envelope, token);
+        LagrangeProtocol.RequireSuccess(response, 3, 5);
+        if (ProtoWire.Number(response, 1) != 0x102a || ProtoWire.Number(response, 2) != 0)
+            throw new InvalidDataException("Unexpected iPad PSKey response command.");
+        Dictionary<string, string> keys = new(StringComparer.Ordinal);
+        foreach (var entry in ProtoWire.Child(response, 4).Where(x => x.Number == 1 && x.Wire == 2))
+        {
+            var pair = ProtoWire.Parse(entry.Bytes);
+            var name = ProtoWire.String(pair, 1);
+            var key = ProtoWire.String(pair, 2);
+            if (name == domain && key.Length > 0 && !key.Any(c => char.IsControl(c) || c == ';')) keys[name] = key;
+        }
+        return keys;
     }
 
     internal async Task<string> GetSKeyAsync(CancellationToken token)
