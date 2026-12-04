@@ -21,12 +21,44 @@ internal static class QqModelChecks
             nameof(IQFileApi.DownloadFlashFilesAsync), nameof(IQFileApi.GetFlashFileSetAsync),
             nameof(IQFileApi.ReshareFlashFilesAsync));
         CheckInterface<IQSystemApi, LagrangeQqSystemApi>(nameof(IQSystemApi.GetOnlineClientsAsync));
+        CheckInterface<IQPacketApi, LagrangeQqSystemApi>(nameof(IQPacketApi.SendPacketAsync));
         CheckInterface<IQMessageApi, LagrangeQqMessageApi>(nameof(IQMessageApi.ForwardSingleMessageAsync));
+        await CheckPacketApiGuardsAsync();
         await CheckFileCallsAsync();
         await CheckOnlinePushAsync();
         await CheckPrivateHistoryDirectionAsync();
         CheckSegments();
         Console.WriteLine("QQ Model 1.2 interface dispatch, file OIDB payloads, online device push and new incoming segments passed (offline).");
+    }
+
+    private static async Task CheckPacketApiGuardsAsync()
+    {
+        using var bot = BotFactory.Create(new BotConfig());
+        IQPacketApi provider = new LagrangeQqSystemApi(new LagrangeSession { ActiveContext = bot });
+        var request = new QPacketRequest("diagnostic.offline", new byte[] { 1, 2, 3 });
+        try
+        {
+            await provider.SendPacketAsync(request);
+            throw new Exception("Packet API attempted to send before login.");
+        }
+        catch (InvalidOperationException exception) when (exception.Message == "Lagrange 适配器尚未登录。") { }
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        try
+        {
+            await provider.SendPacketAsync(request, cancellation.Token);
+            throw new Exception("Packet API ignored caller cancellation.");
+        }
+        catch (OperationCanceledException exception) when (exception.CancellationToken == cancellation.Token) { }
+
+        try
+        {
+            await provider.SendPacketAsync(null!);
+            throw new Exception("Packet API accepted a null request.");
+        }
+        catch (ArgumentNullException exception) when (exception.ParamName == "request") { }
+        Console.WriteLine("CheckPacketApiGuardsAsync: IQPacketApi concrete dispatch, offline, cancellation and null-request checks passed.");
     }
 
     private static void CheckInterface<TInterface, TImplementation>(params string[] methods)
