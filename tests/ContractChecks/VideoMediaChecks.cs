@@ -52,6 +52,7 @@ internal static class VideoMediaChecks
         await CheckBase64SpoolingAsync();
         CheckRecentMessageCache();
         CheckSilkDurationFromStream();
+        await CheckMp3RecordUploadAsync();
         Console.WriteLine("Managed video metadata, QQ upload fields, generated H.264/HEVC covers and supplied cover checks passed.");
     }
 
@@ -161,6 +162,46 @@ internal static class VideoMediaChecks
             stream.Position = 0;
             CheckFileInfo(new RecordEntity(stream), 0, 0, 1);
             if (stream.Position != 0) throw new Exception("SILK duration probing did not rewind the audio source.");
+        }
+    }
+
+    private static async Task CheckMp3RecordUploadAsync()
+    {
+        static Task<BotMessage?> ResolveQuoted(string _) => Task.FromResult<BotMessage?>(null);
+        var tagged = new byte[10 + 256 + 77 * 417];
+        "ID3"u8.CopyTo(tagged);
+        tagged[3] = 3;
+        tagged[8] = 2;
+        for (var offset = 266; offset < tagged.Length; offset += 417)
+            new byte[] { 0xff, 0xfb, 0x90, 0x64 }.CopyTo(tagged, offset);
+        var untagged = new byte[38 * 417];
+        for (var offset = 0; offset < untagged.Length; offset += 417)
+            new byte[] { 0xff, 0xe3, 0x80, 0xc0 }.CopyTo(untagged, offset);
+
+        var generic = await LagrangeMapper.ToChainAsync(
+            [new AudioSegment("base64://" + Convert.ToBase64String(tagged))], ResolveQuoted);
+        await CheckAsync((RecordEntity)generic.Single(), tagged);
+        var qq = new MessageChain();
+        await LagrangeMapper.AppendQqSegmentAsync(
+            qq, new QOutgoingRecord("base64://" + Convert.ToBase64String(untagged)), ResolveQuoted);
+        await CheckAsync((RecordEntity)qq.Single(), untagged);
+
+        static async Task CheckAsync(RecordEntity record, byte[] expected)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            await using var source = ((Lazy<Stream>)typeof(RichMediaEntityBase).GetProperty("Stream", flags)!.GetValue(record)!).Value;
+            var info = BuildFileInfo.Invoke(null, [record])!;
+            var type = info.GetType().GetProperty("Type")!.GetValue(info)!;
+            if (record.RecordLength != 2 || source.Position != 0 ||
+                info.GetType().GetProperty("Time")!.GetValue(info) is not 2U ||
+                info.GetType().GetProperty("FileName")!.GetValue(info) is not string name || !name.EndsWith(".amr") ||
+                type.GetType().GetProperty("VoiceFormat")!.GetValue(type) is not 1U)
+                throw new Exception("Raw MP3 must use the QQ voice wrapper and a duration derived from its frames.");
+
+            using var uploaded = new MemoryStream();
+            await source.CopyToAsync(uploaded);
+            if (!uploaded.ToArray().AsSpan().SequenceEqual(expected))
+                throw new Exception("MP3 preparation changed the bytes used for upload.");
         }
     }
 

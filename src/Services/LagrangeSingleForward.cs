@@ -92,7 +92,7 @@ internal sealed partial class LagrangeQqMessageApi
                             break;
                         case RecordEntity record:
                             if (string.IsNullOrEmpty(record.FileUrl)) await record.Postprocess(context, source);
-                            chain.Add(new RecordEntity(await OpenMediaAsync(record.FileUrl), disposeOnCompletion: true));
+                            chain.Add(LagrangeRecordMedia.Create(await OpenMediaAsync(record.FileUrl), cancellationToken));
                             break;
                         case ReplyEntity reply when scene != targetScene || sourcePeer != target:
                             var quoted = string.IsNullOrWhiteSpace(reply.QuotedText) ? "[引用消息]" : reply.QuotedText;

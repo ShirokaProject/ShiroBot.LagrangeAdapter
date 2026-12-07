@@ -23,12 +23,14 @@
     <ShiroBotPluginSharedAssemblies>ShiroBot.Model.QQ;ShiroBot.Model.Discord;ShiroBot.Model.Telegram</ShiroBotPluginSharedAssemblies>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ShiroBot.SDK" Version="1.0.6" />
+    <PackageReference Include="ShiroBot.SDK" Version="1.0.7" />
     <PackageReference Include="Net.Codecrete.QrCodeGenerator" Version="3.2.1" />
     <ProjectReference Include="../external/LagrangeV2/Lagrange.Core/Lagrange.Core.csproj" />
     <ProjectReference Include="../external/SharpMP4/src/SharpMP4Common/SharpMP4Common.csproj" AdditionalProperties="GeneratePackageOnBuild=false" />
     <EmbeddedResource Include="../external/SharpMP4/LICENSE" LogicalName="SharpMP4.LICENSE" />
     <EmbeddedResource Include="Configuration/Presets/*.json" />
+    <EmbeddedResource Include="Protocol/RawMessages/nt-message-schema.json" LogicalName="qq-nt-message-schema.json" />
+    <EmbeddedResource Include="Protocol/RawMessages/NtProto.LICENSE;Protocol/RawMessages/NtProto.NOTICE.md" />
     <EmbeddedResource Include="Dashboard/index.html" LogicalName="dashboard/index.html" />
     <EmbeddedResource Include="ThirdParty/ManagedCodecs.NOTICE.md" />
     <EmbeddedResource Include="ThirdParty/SimdCodecs.NOTICE.md" />

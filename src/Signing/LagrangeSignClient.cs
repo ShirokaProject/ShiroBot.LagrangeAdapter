@@ -69,7 +69,10 @@ internal sealed class LagrangeSignClient : IDisposable
         catch (HttpRequestException ex)
         {
             // Network exceptions can contain the full URL, including a path Token.
-            throw new HttpRequestException(ex.HttpRequestError, LagrangeSecrets.Redact(ex.Message, _options),
+            var details = new List<string> { $"签名服务请求失败 ({ex.HttpRequestError}): {ex.Message}" };
+            for (var cause = ex.InnerException; cause is not null; cause = cause.InnerException)
+                details.Add($"{cause.GetType().Name}: {cause.Message}");
+            throw new HttpRequestException(ex.HttpRequestError, LagrangeSecrets.Redact(string.Join(" --> ", details), _options),
                 inner: null, ex.StatusCode);
         }
     }

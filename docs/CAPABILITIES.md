@@ -1,10 +1,11 @@
 # QQ 能力与验证范围
 
-版本：0.1.11。基于 ShiroBot.SDK 1.0.3 和固定的 Lagrange.Core 子模块；参考 Acidify/Yogurt 的 Milky API、协议结构及事件转换补齐内核公共 API 的缺项。新增协议代码位于 `src/Protocol`，当前内核修改随 Lagrange.Core 的 `net11-async2` 分支提交，通过子模块固定版本。
+版本：0.1.20。基于 ShiroBot.SDK 1.0.7 和 Lagrange.Core 子模块；参考 Acidify/Yogurt 的 Milky API、协议结构及事件转换补齐内核公共 API 的缺项。新增协议代码位于 `src/Protocol`，内核基于 Lagrange.Core 的 `net11-async2` 分支。
 
 | 范围 | 已实现 | 边界 |
 | --- | --- | --- |
 | 通用消息 / IQMessageApi | 文本、提及、回复、图片、语音、视频、普通/新版 QQ 表情、Raw 段、合并转发、查询、历史、撤回、已读上报 | 新版表情从当前账号获取目录；内联文件段请使用 IQFileApi 上传；临时会话不扩充为完整好友协议 |
+| IQRawMessageApi | 返回调试字符串，包含 NT Msg 字段转储及精确原文 Base64；缓存、群聊和私聊历史读取 | 需 SDK／宿主 1.0.7；schema 与解码器在适配器内部；最近 4096 条缓存按实例隔离；临时会话仅支持缓存；不下载媒体 |
 | IQFriendApi | 戳一戳、资料点赞、删除好友、普通/过滤申请列表及审批 | 过滤申请的拒绝与 Yogurt 一致为无操作；腾讯审批协议不携带拒绝原因，有原因时明确报错 |
 | IQGroupApi | 群/成员查询、群名、头像、名片、头衔、管理员、禁言、全员禁言、踢人、退群、戳一戳、反应、公告读写/删除及图片、精华读写及分页、通知/申请及审批、邀请审批、顺序批量禁言 | 完整禁言状态查询、拒绝申请并拉黑未实现，不声明对应 capability；腾讯权限限制照常生效 |
 | IQFileApi | 私聊/群上传及真实文件 ID、私聊/群下载 URL、群文件列表、移动、重命名、删除、转永久、文件夹创建/重命名/删除 | 新增 SendFriendFileWithId 保留原 SendFriendFile 返回值兼容；上传失败不返回伪造 ID |

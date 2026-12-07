@@ -2,6 +2,18 @@ using System.Reflection;
 using ContractChecks;
 using ShiroBot.LagrangeAdapter;
 
+if (args is ["--raw-message"])
+{
+    await RawMessageChecks.RunAsync();
+    return;
+}
+
+if (args is ["--sign-diagnostics"])
+{
+    await SignDiagnosticsChecks.RunAsync();
+    return;
+}
+
 if (args is ["--web-cookies"])
 {
     await WebTicketChecks.Run();
@@ -70,6 +82,7 @@ Console.WriteLine("Embedded Mac/Android preset versions, platform, AppIDs and is
 var assembly = typeof(LagrangeAdapter).Assembly;
 await ParityChecks.Run();
 await QqModelChecks.Run();
+await RawMessageChecks.RunAsync();
 await TokenRelayChecks.Run();
 await HighwayUploadChecks.Run();
 await VideoMediaChecks.Run();
@@ -353,6 +366,7 @@ using (rejectedSigner)
 }
 
 Console.WriteLine("Signing failure reporting and token redaction checks passed.");
+await SignDiagnosticsChecks.RunAsync();
 
 foreach (var (protocol, expected) in new[]
          {

@@ -338,8 +338,8 @@ public static partial class LagrangeMapper
                             image.Summary ?? "[图片]", disposeOnCompletion: true));
                         break;
                     case AudioSegment audio:
-                        chain.Add(new RecordEntity(await OpenMessageResourceAsync(audio.Uri, cancellationToken, trackedResources).ConfigureAwait(false),
-                            disposeOnCompletion: true));
+                        chain.Add(LagrangeRecordMedia.Create(await OpenMessageResourceAsync(
+                            audio.Uri, cancellationToken, trackedResources).ConfigureAwait(false), cancellationToken));
                         break;
                     case VideoSegment video:
                         chain.Add(await CreateVideoAsync(video.Uri, video.ThumbnailUri, cancellationToken, trackedResources).ConfigureAwait(false));
@@ -397,8 +397,8 @@ public static partial class LagrangeMapper
                     image.Summary ?? "[图片]", disposeOnCompletion: true));
                 break;
             case QOutgoingRecord record:
-                chain.Add(new RecordEntity(await OpenMessageResourceAsync(record.Uri, cancellationToken, resources).ConfigureAwait(false),
-                    disposeOnCompletion: true));
+                chain.Add(LagrangeRecordMedia.Create(await OpenMessageResourceAsync(
+                    record.Uri, cancellationToken, resources).ConfigureAwait(false), cancellationToken));
                 break;
             case QOutgoingVideo video:
                 chain.Add(await CreateVideoAsync(video.Uri, video.ThumbUri, cancellationToken, resources).ConfigureAwait(false));
