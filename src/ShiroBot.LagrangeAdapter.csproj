@@ -3,9 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>15.0</LangVersion>
-    <Version>0.1.20</Version>
-    <AssemblyVersion>0.1.20.0</AssemblyVersion>
-    <FileVersion>0.1.20.0</FileVersion>
+    <Version>0.1.21</Version>
+    <AssemblyVersion>0.1.21.0</AssemblyVersion>
+    <FileVersion>0.1.21.0</FileVersion>
     <Authors>ShirokaProject</Authors>
     <Company>ShirokaProject</Company>
     <Product>ShiroBot Lagrange V2 Adapter</Product>
@@ -23,7 +23,7 @@
     <ShiroBotPluginSharedAssemblies>ShiroBot.Model.QQ;ShiroBot.Model.Discord;ShiroBot.Model.Telegram</ShiroBotPluginSharedAssemblies>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ShiroBot.SDK" Version="1.0.7" />
+    <PackageReference Include="ShiroBot.SDK" Version="1.0.6" />
     <PackageReference Include="Net.Codecrete.QrCodeGenerator" Version="3.2.1" />
     <ProjectReference Include="../external/LagrangeV2/Lagrange.Core/Lagrange.Core.csproj" />
     <ProjectReference Include="../external/SharpMP4/src/SharpMP4Common/SharpMP4Common.csproj" AdditionalProperties="GeneratePackageOnBuild=false" />
