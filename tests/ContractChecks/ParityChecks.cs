@@ -482,7 +482,7 @@ internal static class ParityChecks
         card = await Encode(new QOutgoingForward(nodes));
         detail = card["meta"]!["detail"]!;
         if ((string?)detail["source"] != "聊天记录" ||
-            (string?)detail["summary"] != "查看4条转发消息" ||
+            (string?)detail["summary"] != "查看5条转发消息" ||
             (string?)card["prompt"] != "[聊天记录]" ||
             !detail["news"]!.AsArray().Select(item => (string?)item!["text"])
                 .SequenceEqual(nodes.Take(4).Select((_, index) => $"用户{index + 1}: 消息{index + 1}")))
