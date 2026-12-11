@@ -1,6 +1,6 @@
 # QQ 能力与验证范围
 
-版本：0.1.22。基于 ShiroBot.SDK 1.0.6 和 Lagrange.Core 子模块；参考 Acidify/Yogurt 的 Milky API、协议结构及事件转换补齐内核公共 API 的缺项。新增协议代码位于 `src/Protocol`，内核基于 Lagrange.Core 的 `net11-async2` 分支。
+版本：0.1.23。基于 ShiroBot.SDK 1.0.6 和 Lagrange.Core 子模块；参考 Acidify/Yogurt 的 Milky API、协议结构及事件转换补齐内核公共 API 的缺项。新增协议代码位于 `src/Protocol`，内核基于 Lagrange.Core 的 `net11-async2` 分支。
 
 | 范围 | 已实现 | 边界 |
 | --- | --- | --- |

@@ -14,6 +14,10 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.23
+
+- 修复带 QQ 网页预览的链接消息正文为空的问题，适配器会正常收到原始 URL。
+
 ## v0.1.22
 
 - 重新扫码或手动登录时生成全新设备资料和协议上下文；串行化二维码轮询，并避免旧连接在取消后继续工作。
