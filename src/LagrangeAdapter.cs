@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.21")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.22")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.21",
+    Version = "0.1.22",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -33,7 +33,6 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private LagrangeTokenRelay? _tokenRelay;
     private TaskCompletionSource<string>? _qrReady;
     private bool _started;
-    private string? _automaticDeviceName;
     private FileStream? _storageLease;
     private readonly SemaphoreSlim _keystoreWrite = new(1, 1);
     private LagrangeSession? _session;
@@ -116,7 +115,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     public IReadOnlyList<PluginActionDescriptor> Actions { get; } =
     [
         new("quick-login", "快速登录", "使用上次扫码保存的登录凭据恢复会话，不重新生成二维码。"),
-        new("qr-login", "扫码登录", "重新获取二维码，使用手机 QQ 扫描确认。")
+        new("qr-login", "扫码登录", "重新生成设备资料并获取二维码，使用手机 QQ 扫描确认。")
     ];
 
     public async Task StartAsync()
@@ -162,7 +161,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
     }
 
-    private async Task InitializeConnectionAsync(LagrangeAdapterConfig config, bool fresh)
+    private async Task InitializeConnectionAsync(LagrangeAdapterConfig config, bool fresh, BotKeystore? previous = null)
     {
         config.Validate();
         var keystorePath = ResolveKeystorePath(config);
@@ -201,16 +200,14 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         botConfig.SignProvider = _signProvider;
         Directory.CreateDirectory(Path.GetDirectoryName(keystorePath)!);
         _storageLease = LagrangeStorage.Acquire(keystorePath);
-        var keystore = !fresh
-            ? LagrangeStorage.ReadSession(Config, config) ?? BotKeystore.CreateEmpty()
-            : BotKeystore.CreateEmpty();
-        if (string.IsNullOrWhiteSpace(config.DeviceName))
-        {
-            _automaticDeviceName =
-                LagrangeConnectionOptions.ResolveDeviceName(_automaticDeviceName ?? keystore.DeviceName);
-            keystore.DeviceName = _automaticDeviceName;
-        }
-        else keystore.DeviceName = config.DeviceName.Trim();
+        var saved = LagrangeStorage.ReadSession(Config, config);
+        var keystore = fresh
+            ? LagrangeConnectionOptions.CreateFreshKeystore(previous ?? saved)
+            : saved ?? BotKeystore.CreateEmpty();
+        if (!fresh)
+            keystore.DeviceName = string.IsNullOrWhiteSpace(config.DeviceName)
+                ? LagrangeConnectionOptions.ResolveDeviceName(keystore.DeviceName)
+                : config.DeviceName.Trim();
 
         var context = BotFactory.Create(botConfig, keystore, resolved);
         _services.ActiveContext = context;
@@ -267,25 +264,29 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             var config = LoadAdapterConfig(Config);
             if (config.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase))
                 return new PluginActionResult(false, "当前 Lagrange 内核未实现 Android 扫码登录，请在 QQ 登录页使用账号密码。");
+            var previous = _services.ActiveContext?.Keystore;
             await ClearConnectionAsync();
-            await InitializeConnectionAsync(config, true); // Explicit QR login bypasses password and saved tickets.
+            await InitializeConnectionAsync(config, true, previous); // Regenerate the device and bypass saved tickets.
             _qrReady = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var qrReady = _qrReady;
+            var stopping = _loginCancellation!.Token;
 
             async Task Run(CancellationToken unused)
             {
                 try
                 {
-                    await LoginAsync(config, true, _loginCancellation!.Token);
+                    await LoginAsync(config, true, stopping);
                 }
                 catch (OperationCanceledException)
                 {
-                    _qrReady?.TrySetCanceled(_loginCancellation!.Token);
+                    qrReady.TrySetCanceled(stopping);
                 }
                 catch (Exception ex)
                 {
                     _loginStatus = "failed";
                     _loginError = DescribeLoginFailure(ex, config);
-                    _qrReady?.TrySetException(ex);
+                    _qrImage = null;
+                    qrReady.TrySetException(ex);
                     Logger.Error($"Lagrange 登录失败: {_loginError}");
                 }
             }
@@ -293,7 +294,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             _loginTask = Lifetime.Run(Run);
             try
             {
-                var path = await _qrReady.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+                var path = await qrReady.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
                 return new PluginActionResult(true, "二维码已生成，请使用手机 QQ 扫码。") { Details = path, Title = "扫码登录" };
             }
             catch (TimeoutException)
@@ -401,19 +402,20 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
 
         _loginTask = null;
-        _qrReady = null;
-        _qrImage = null;
-        _loginError = null;
-        ClearVerification();
-        _loginStatus = "ready";
+        // Retire the context before clearing state so queued events cannot repopulate it.
+        var context = _services.ActiveContext;
+        _services.ActiveContext = null;
         if (_tokenRelay is { } relay) { await relay.DisposeAsync(); _tokenRelay = null; }
-        var context = _session?.ActiveContext;
         _session = null;
         _eventService.Detach();
-        _services.ActiveContext = null;
         await _keystoreWrite.WaitAsync();
         try
         {
+            _qrReady = null;
+            _qrImage = null;
+            _loginError = null;
+            ClearVerification();
+            _loginStatus = "ready";
             if (_storageLease is { } lease) await lease.DisposeAsync();
             _storageLease = null;
         }
@@ -444,6 +446,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             if (!ReferenceEquals(_services.ActiveContext, context) || e.Success) return;
             _loginError = LagrangeSecrets.Redact($"登录失败 {e.State}: {e.Error?.Tag} {e.Error?.Message}", config);
+            _qrImage = null;
         });
         context.EventInvoker.RegisterEvent<BotLogEvent>((_, e) =>
         {
@@ -479,6 +482,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 var pngPath = Path.Combine(Path.GetDirectoryName(keystorePath)!, "qrcode.png");
                 await File.WriteAllBytesAsync(pngPath, e.Image);
                 _qrImage = [.. e.Image];
+                _loginError = null;
                 _loginStatus = "waiting_scan";
                 _qrReady?.TrySetResult(pngPath);
                 if (config.ConsoleQrCode)
@@ -508,9 +512,17 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             switch (e.State)
             {
                 case BotQrCodeQueryEvent.TransEmpState.Confirmed:
+                    _loginStatus = "logging_in";
+                    break;
                 case BotQrCodeQueryEvent.TransEmpState.WaitingForScan:
+                    _loginStatus = "waiting_scan";
+                    break;
                 case BotQrCodeQueryEvent.TransEmpState.Canceled:
                 case BotQrCodeQueryEvent.TransEmpState.Invalid:
+                    _loginStatus = "failed";
+                    _qrImage = null;
+                    _loginError = "二维码已取消或失效，请重新获取二维码。";
+                    break;
                 default:
                     break;
                 case BotQrCodeQueryEvent.TransEmpState.WaitingForConfirm:
@@ -519,6 +531,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                     break;
                 case BotQrCodeQueryEvent.TransEmpState.CodeExpired:
                     _loginStatus = "expired";
+                    _qrImage = null;
+                    _loginError = "二维码已过期，请重新获取二维码。";
                     Logger.Warning("二维码已过期,请重新执行扫码登录 Action。");
                     break;
             }
@@ -565,6 +579,9 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         context.EventInvoker.RegisterEvent<BotOnlineEvent>(async (_, e) =>
         {
             await PersistSessionAsync(context, keystorePath);
+            if (!ReferenceEquals(_services.ActiveContext, context)) return;
+            _loginStatus = "online";
+            _loginError = null;
             Logger.Success($"Lagrange 已上线({e.Reason})。");
         });
     }
@@ -750,7 +767,7 @@ public sealed class LagrangeAdapterConfig
         GroupLabel = "登录", GroupOrder = 10, Order = 36)]
     public bool ConsoleQrCode { get; set; } = true;
 
-    [ConfigField("留空自动生成 Shiro- 加随机 4–8 位数字；自动名称随登录凭据保存，刷新二维码时保持不变。", Label = "设备名称", Group = "login",
+    [ConfigField("启动和恢复会话时使用；留空自动生成 Shiro- 加随机 4–8 位数字。重新扫码或手动登录会生成全新随机设备名称和设备资料。", Label = "设备名称", Group = "login",
         GroupLabel = "登录", GroupOrder = 10, Order = 35, Placeholder = "Shiro-123456")]
     public string DeviceName { get; set; } = "";
 

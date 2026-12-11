@@ -4,6 +4,7 @@ using ManagedCodecs.Containers;
 using ManagedCodecs.H264;
 using ManagedCodecs.Mjpeg;
 using ManagedCodecs.Thumbnails;
+using SkiaSharp;
 
 namespace ShiroBot.LagrangeAdapter;
 
@@ -36,7 +37,8 @@ internal static class LagrangeVideoMedia
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or NotSupportedException or OverflowException)
         {
-            return default;
+            var (size, duration) = LagrangeFlvMetadata.TryProbe(source, cancellationToken);
+            return (size, duration, null);
         }
         finally
         {
@@ -53,6 +55,92 @@ internal static class LagrangeVideoMedia
 
     private static uint DurationSeconds(double seconds) =>
         double.IsFinite(seconds) && seconds > 0 ? (uint)Math.Min(uint.MaxValue, Math.Ceiling(seconds)) : 0;
+
+    internal static Stream NormalizeThumbnail(Stream thumbnail, Vector2 videoSize, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (videoSize.X <= 0 || videoSize.Y <= 0) return thumbnail;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            thumbnail.Position = 0;
+            // Skia is shared by the host; video decoding continues to use the managed decoders.
+            using var input = new SKManagedStream(thumbnail, disposeManagedStream: false);
+            using var codec = SKCodec.Create(input)
+                ?? throw new InvalidDataException("无法读取视频封面图片。");
+            CheckFrameSize(codec.Info.Width, codec.Info.Height);
+            var origin = codec.EncodedOrigin;
+            var turned = origin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop
+                or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+            var (sourceWidth, sourceHeight) = turned
+                ? (codec.Info.Height, codec.Info.Width) : (codec.Info.Width, codec.Info.Height);
+            var (width, height) = ThumbnailSize(videoSize);
+            var aspect = (double)videoSize.X / videoSize.Y;
+            // Keep an already matching cover byte-for-byte, allowing one pixel of thumbnail rounding.
+            if (origin == SKEncodedOrigin.TopLeft && Math.Abs(sourceWidth - sourceHeight * aspect) <= Math.Max(1, aspect))
+                return thumbnail;
+
+            using var bitmap = SKBitmap.Decode(codec) ?? throw new InvalidDataException("视频封面图片解码失败。");
+            cancellationToken.ThrowIfCancellationRequested();
+            using var output = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using var canvas = new SKCanvas(output);
+            canvas.Clear(SKColors.Black);
+            // Center crop to the video's display aspect ratio, keeping pixels undistorted and filling the card.
+            var cropWidth = Math.Min(sourceWidth, sourceHeight * aspect);
+            var cropHeight = Math.Min(sourceHeight, sourceWidth / aspect);
+            canvas.Scale((float)(width / cropWidth), (float)(height / cropHeight));
+            canvas.Translate((float)(-(sourceWidth - cropWidth) / 2), (float)(-(sourceHeight - cropHeight) / 2));
+            OrientThumbnail(canvas, origin, bitmap.Width, bitmap.Height);
+            using var sourceImage = SKImage.FromBitmap(bitmap);
+            canvas.DrawImage(sourceImage, 0, 0, new SKSamplingOptions(SKFilterMode.Linear));
+            using var image = SKImage.FromBitmap(output);
+            using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, 85)
+                ?? throw new InvalidDataException("视频封面图片编码失败。");
+            return new MemoryStream(encoded.ToArray(), writable: false);
+        }
+        finally
+        {
+            thumbnail.Position = 0;
+        }
+    }
+
+    internal static Stream CreateFallbackThumbnail(Vector2 videoSize)
+    {
+        var (width, height) = ThumbnailSize(videoSize);
+        var jpeg = new MemoryStream();
+        // A fixed portrait placeholder would give landscape videos the wrong card geometry.
+        Jpeg.Write(jpeg, new byte[width * height * 4], width, height, quality: 85);
+        jpeg.Position = 0;
+        return jpeg;
+    }
+
+    private static (int Width, int Height) ThumbnailSize(Vector2 videoSize)
+    {
+        if (videoSize.X <= 0 || videoSize.Y <= 0) return (CoverSize, CoverSize);
+        var scale = Math.Min(1, CoverSize / Math.Max((double)videoSize.X, videoSize.Y));
+        return (Math.Max(1, (int)Math.Round(videoSize.X * scale)), Math.Max(1, (int)Math.Round(videoSize.Y * scale)));
+    }
+
+    private static void OrientThumbnail(SKCanvas canvas, SKEncodedOrigin origin, int width, int height)
+    {
+        switch (origin)
+        {
+            case SKEncodedOrigin.TopRight:
+                canvas.Translate(width, 0); canvas.Scale(-1, 1); break;
+            case SKEncodedOrigin.BottomRight:
+                canvas.Translate(width, height); canvas.RotateDegrees(180); break;
+            case SKEncodedOrigin.BottomLeft:
+                canvas.Translate(0, height); canvas.Scale(1, -1); break;
+            case SKEncodedOrigin.LeftTop:
+                canvas.RotateDegrees(90); canvas.Scale(1, -1); break;
+            case SKEncodedOrigin.RightTop:
+                canvas.Translate(height, 0); canvas.RotateDegrees(90); break;
+            case SKEncodedOrigin.RightBottom:
+                canvas.Translate(height, width); canvas.RotateDegrees(90); canvas.Scale(-1, 1); break;
+            case SKEncodedOrigin.LeftBottom:
+                canvas.Translate(0, width); canvas.RotateDegrees(270); break;
+        }
+    }
 
     private static async Task<Stream?> TryCreateThumbnailAsync(IDemuxer demuxer, VideoStreamInfo video,
         int width, int height, CancellationToken cancellationToken)

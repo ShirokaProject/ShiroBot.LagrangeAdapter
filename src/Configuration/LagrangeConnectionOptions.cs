@@ -117,6 +117,16 @@ internal static class LagrangeConnectionOptions
     internal static bool HasSession(BotKeystore keystore) =>
         keystore is { Uin: > 0, WLoginSigs: { A2.Length: > 0, D2.Length: > 0 } };
 
+    internal static BotKeystore CreateFreshKeystore(BotKeystore? previous)
+    {
+        var keystore = BotKeystore.CreateEmpty();
+        // A full login uses a new device and handshake; no saved identity or tickets are copied.
+        do { keystore.DeviceName = ResolveDeviceName(null); }
+        while (keystore.DeviceName == previous?.DeviceName);
+        keystore.WLoginSigs.Clear();
+        return keystore;
+    }
+
     private static void Merge(JsonObject target, JsonObject source)
     {
         foreach (var (key, value) in source)

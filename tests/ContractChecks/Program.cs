@@ -2,6 +2,18 @@ using System.Reflection;
 using ContractChecks;
 using ShiroBot.LagrangeAdapter;
 
+if (args is ["--video-media"])
+{
+    await VideoMediaChecks.Run();
+    return;
+}
+
+if (args is ["--qr-login"])
+{
+    await QrLoginChecks.Run();
+    return;
+}
+
 if (args is ["--raw-message"])
 {
     await RawMessageChecks.RunAsync();
@@ -512,6 +524,7 @@ finally
 
 Console.WriteLine("Login completion inline persistence and QR file/memory cleanup checks passed.");
 
+await QrLoginChecks.Run();
 await AndroidLoginChecks.Run(assembly);
 await SmsLoginChecks.Run();
 UnloadChecks.Run(typeof(LagrangeAdapter).Assembly.Location);

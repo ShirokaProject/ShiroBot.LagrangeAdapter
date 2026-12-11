@@ -160,11 +160,12 @@ public partial class LagrangeAdapter
                     throw new NotSupportedException("独立短信登录仅支持 AndroidPhone / AndroidPad。");
                 if (smsOnly && _smsLoginNotBefore > DateTimeOffset.UtcNow)
                     throw new InvalidOperationException("短信请求过于频繁，请一分钟后再试。");
+                var previous = _services.ActiveContext?.Keystore;
                 await ClearConnectionAsync();
                 var config = selected;
                 config.Uin = uin.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 config.Password = smsOnly ? "" : password; // This page never persists the password.
-                try { await InitializeConnectionAsync(config, true); }
+                try { await InitializeConnectionAsync(config, true, previous); }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     var detail = DescribeLoginFailure(ex, config);

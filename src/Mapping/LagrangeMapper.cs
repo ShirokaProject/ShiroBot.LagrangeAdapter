@@ -525,15 +525,25 @@ public static partial class LagrangeMapper
         CancellationToken cancellationToken, List<Stream>? resources, bool isBubble = false)
     {
         var video = await OpenMessageResourceAsync(uri, cancellationToken, null).ConfigureAwait(false);
+        Stream? thumbnail = null;
         try
         {
-            var (size, duration, thumbnail) = await LagrangeVideoMedia.PrepareAsync(
+            var (size, duration, generated) = await LagrangeVideoMedia.PrepareAsync(
                 video, generateThumbnail: thumbnailUri is null, cancellationToken).ConfigureAwait(false);
+            thumbnail = generated;
             if (thumbnailUri is not null)
+            {
                 thumbnail = await OpenMessageResourceAsync(thumbnailUri, cancellationToken, null).ConfigureAwait(false);
+                var normalized = LagrangeVideoMedia.NormalizeThumbnail(thumbnail, size, cancellationToken);
+                if (!ReferenceEquals(normalized, thumbnail))
+                {
+                    await thumbnail.DisposeAsync().ConfigureAwait(false);
+                    thumbnail = normalized;
+                }
+            }
+            thumbnail ??= LagrangeVideoMedia.CreateFallbackThumbnail(size);
             resources?.Add(video);
-            // A missing cover is created internally by VideoEntity and must also be disposed after a send.
-            if (thumbnail is not null) resources?.Add(thumbnail);
+            resources?.Add(thumbnail);
             return new VideoEntity(video, thumbnail, disposeOnCompletion: true)
             {
                 IsBubble = isBubble,
@@ -543,6 +553,7 @@ public static partial class LagrangeMapper
         }
         catch
         {
+            if (thumbnail is not null) await thumbnail.DisposeAsync().ConfigureAwait(false);
             await video.DisposeAsync().ConfigureAwait(false);
             throw;
         }

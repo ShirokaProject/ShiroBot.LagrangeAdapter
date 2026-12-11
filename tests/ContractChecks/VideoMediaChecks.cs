@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
+using System.Numerics;
 using System.Reflection;
+using System.Text;
 using Lagrange.Core;
 using Lagrange.Core.Message;
 using Lagrange.Core.Message.Entities;
@@ -6,6 +9,7 @@ using ManagedCodecs.Containers;
 using ShiroBot.LagrangeAdapter;
 using ShiroBot.Model.QQ;
 using ShiroBot.SDK.Models;
+using SkiaSharp;
 
 namespace ContractChecks;
 
@@ -48,12 +52,322 @@ internal static class VideoMediaChecks
         await LagrangeMapper.AppendQqSegmentAsync(hevc, new QOutgoingVideo(FixtureUri("video-hevc.mp4")), ResolveQuoted);
         await CheckVideoAsync((VideoEntity)hevc.Single(), width: 64, height: 64);
 
+        await Cover_MismatchedAspect_CropsWithoutDistortionAsync();
+        Cover_ExifRotation_IsApplied();
+        Cover_Fallback_MatchesVideoAspect();
+        await Cover_UnsupportedCodec_UploadsMatchingFallbackAsync();
+        await FlvMetadata_PreservesDimensionsAndMatchingFallbackAsync();
+        await FlvMetadata_UsesAvcHeaderWithoutDimensionsAsync();
+        await FlvMetadata_NormalizesSuppliedCoverAsync();
+        await FlvMetadata_RejectsMalformedAndTruncatedInputsAsync();
+        await FlvMetadata_BoundsScanningAndHonorsCancellationAsync();
         await CheckBorrowedMp4SamplesAsync();
         await CheckBase64SpoolingAsync();
         CheckRecentMessageCache();
         CheckSilkDurationFromStream();
         await CheckMp3RecordUploadAsync();
         Console.WriteLine("Managed video metadata, QQ upload fields, generated H.264/HEVC covers and supplied cover checks passed.");
+    }
+
+    private static async Task Cover_MismatchedAspect_CropsWithoutDistortionAsync()
+    {
+        var original = Convert.FromBase64String(FixtureUri("video-red.mp4")["base64://".Length..]);
+        foreach (var portrait in new[] { false, true })
+        {
+            var videoBytes = original.ToArray();
+            if (portrait)
+            {
+                // Turn the fixture through the MP4 display matrix, keeping the encoded frames unchanged.
+                var tkhd = videoBytes.AsSpan().IndexOf("tkhd"u8) + 4;
+                if (tkhd < 4 || videoBytes[tkhd] != 0) throw new Exception("Fixture has no version-0 track header.");
+                var matrix = videoBytes.AsSpan(tkhd + 40, 36);
+                matrix.Clear();
+                BinaryPrimitives.WriteInt32BigEndian(matrix[4..], 0x10000);
+                BinaryPrimitives.WriteInt32BigEndian(matrix[12..], -0x10000);
+                BinaryPrimitives.WriteInt32BigEndian(matrix[32..], 0x40000000);
+            }
+
+            uint width = portrait ? 32u : 48u, height = portrait ? 48u : 32u;
+            var uri = "base64://" + Convert.ToBase64String(videoBytes);
+            var generated = await LagrangeMapper.CreateVideoAsync(uri, null, CancellationToken.None, null);
+            await CheckVideoAsync(generated, width, height);
+
+            foreach (var format in new[] { SKEncodedImageFormat.Jpeg, SKEncodedImageFormat.Png })
+            {
+                // The supplied cover has the opposite orientation. Its central square must stay square.
+                using var poster = new SKBitmap(portrait ? 160 : 80, portrait ? 80 : 160);
+                using (var canvas = new SKCanvas(poster))
+                using (var paint = new SKPaint { Color = SKColors.Lime })
+                {
+                    canvas.Clear(SKColors.Blue);
+                    canvas.DrawRect(poster.Width / 2f - 10, poster.Height / 2f - 10, 20, 20, paint);
+                }
+                using var image = SKImage.FromBitmap(poster);
+                using var data = image.Encode(format, 100);
+                var resources = new List<Stream>();
+                try
+                {
+                    var video = await LagrangeMapper.CreateVideoAsync(uri, "base64://" + Convert.ToBase64String(data.ToArray()),
+                        CancellationToken.None, resources);
+                    var file = resources[0];
+                    using var uploaded = new MemoryStream();
+                    await file.CopyToAsync(uploaded);
+                    file.Position = 0;
+                    if (!uploaded.ToArray().AsSpan().SequenceEqual(videoBytes))
+                        throw new Exception("Normalizing the poster changed the video bytes.");
+                    var cover = await CheckVideoAsync(video, width, height);
+                    using var pixels = SKBitmap.Decode(cover);
+                    int left = pixels.Width, right = -1, top = pixels.Height, bottom = -1;
+                    for (var y = 0; y < pixels.Height; y++)
+                    for (var x = 0; x < pixels.Width; x++)
+                    {
+                        var color = pixels.GetPixel(x, y);
+                        if (color.Green > 150 && color.Red < 80 && color.Blue < 80)
+                        { left = Math.Min(left, x); right = Math.Max(right, x); top = Math.Min(top, y); bottom = Math.Max(bottom, y); }
+                    }
+                    if (right - left < 8 || bottom - top < 8 || Math.Abs((right - left) - (bottom - top)) > 2 ||
+                        pixels.GetPixel(1, 1).Blue < 150)
+                        throw new Exception("A mismatched video cover was stretched, lost its center or acquired empty borders.");
+                }
+                finally
+                {
+                    foreach (var resource in resources) await resource.DisposeAsync();
+                }
+            }
+        }
+        Console.WriteLine("Landscape/rotated portrait video and JPEG/PNG poster aspect, center crop, pixel geometry and unchanged video bytes passed.");
+    }
+
+    private static void Cover_ExifRotation_IsApplied()
+    {
+        using var poster = new SKBitmap(80, 40);
+        using (var canvas = new SKCanvas(poster))
+        using (var paint = new SKPaint { Color = SKColors.Blue })
+        {
+            canvas.Clear(SKColors.Red);
+            canvas.DrawRect(40, 0, 40, 40, paint);
+        }
+        using var image = SKImage.FromBitmap(poster);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, 100);
+        var jpeg = data.ToArray();
+        // EXIF orientation 6 (90 degrees clockwise), little-endian TIFF with one IFD entry.
+        byte[] exif = [0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 73, 73, 42, 0, 8, 0, 0, 0,
+            1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
+        using var source = new MemoryStream([.. jpeg.AsSpan(0, 2), .. exif, .. jpeg.AsSpan(2)]);
+        using var normalized = LagrangeVideoMedia.NormalizeThumbnail(source, new Vector2(40, 80), CancellationToken.None);
+        using var pixels = SKBitmap.Decode(normalized);
+        if (pixels.Width != 40 || pixels.Height != 80 || pixels.GetPixel(20, 10).Red < 200 ||
+            pixels.GetPixel(20, 70).Blue < 200 || source.Position != 0)
+            throw new Exception("EXIF orientation was lost or applied after the poster was cropped.");
+    }
+
+    private static void Cover_Fallback_MatchesVideoAspect()
+    {
+        foreach (var (size, width, height) in new[]
+                 { (new Vector2(1920, 1080), 320u, 180u), (new Vector2(1080, 1920), 180u, 320u), (Vector2.Zero, 320u, 320u) })
+        {
+            using var cover = LagrangeVideoMedia.CreateFallbackThumbnail(size);
+            CheckFileInfo(new ImageEntity(cover), width, height, 0);
+            if (cover.Position != 0) throw new Exception("Fallback cover was not rewound for upload.");
+        }
+    }
+
+    private static async Task Cover_UnsupportedCodec_UploadsMatchingFallbackAsync()
+    {
+        var bytes = Convert.FromBase64String(FixtureUri("video-red.mp4")["base64://".Length..]);
+        // Simulate a recognized container whose video codec has no cover decoder.
+        var entry = bytes.AsSpan().LastIndexOf("avc1"u8);
+        if (entry < 0) throw new Exception("Fixture has no AVC sample entry.");
+        "mp4v"u8.CopyTo(bytes.AsSpan(entry, 4));
+        var video = await LagrangeMapper.CreateVideoAsync("base64://" + Convert.ToBase64String(bytes), null,
+            CancellationToken.None, null);
+        await CheckVideoAsync(video);
+    }
+
+    private static async Task FlvMetadata_PreservesDimensionsAndMatchingFallbackAsync()
+    {
+        foreach (var (width, height, coverWidth, coverHeight) in new[]
+                 { (852, 480, 320u, 180u), (480, 852, 180u, 320u) })
+        foreach (bool wrapped in new[] { false, true })
+        {
+            var bytes = Flv((18, FlvScript(width, height, 15.088, wrapped)));
+            var resources = new List<Stream>();
+            try
+            {
+                var video = await LagrangeMapper.CreateVideoAsync("base64://" + Convert.ToBase64String(bytes), null,
+                    CancellationToken.None, resources);
+                if (video.VideoSize != new Vector2(width, height) || video.VideoLength != 16)
+                    throw new Exception("FLV metadata must preserve video dimensions and round duration up to whole seconds.");
+                CheckFileInfo(video, (uint)width, (uint)height, 16);
+                var file = resources[0];
+                var cover = resources[1];
+                if (file.Position != 0 || cover.Position != 0)
+                    throw new Exception("FLV metadata probing did not rewind the upload streams.");
+                CheckFileInfo(new ImageEntity(cover), coverWidth, coverHeight, 0);
+                using var pixels = SKBitmap.Decode(cover);
+                if (pixels.Width != coverWidth || pixels.Height != coverHeight ||
+                    pixels.Pixels.Any(pixel => pixel.Red != 0 || pixel.Green != 0 || pixel.Blue != 0))
+                    throw new Exception("Metadata-only FLV must use an undistorted black fallback, not pretend to decode a frame.");
+                using var uploaded = new MemoryStream();
+                await file.CopyToAsync(uploaded);
+                if (!uploaded.ToArray().AsSpan().SequenceEqual(bytes))
+                    throw new Exception("FLV metadata probing changed video upload bytes.");
+            }
+            finally
+            {
+                foreach (var resource in resources) await resource.DisposeAsync();
+            }
+        }
+        Console.WriteLine("FLV landscape/portrait metadata, QQ upload fields, proportional fallback and unchanged source bytes passed.");
+    }
+
+    private static async Task FlvMetadata_UsesAvcHeaderWithoutDimensionsAsync()
+    {
+        using var fixture = typeof(VideoMediaChecks).Assembly.GetManifestResourceStream("ContractChecks.Fixtures.video-red.mp4")!;
+        using var demuxer = new Mp4Demuxer(fixture, leaveOpen: true);
+        byte[] avc = [0x17, 0, 0, 0, 0, .. demuxer.Video!.CodecPrivate.Span];
+        foreach (var tags in new (byte, byte[])[][]
+                 {
+                     [(9, avc)],
+                     [(18, FlvScript(null, null, 1.2)), (9, avc)],
+                     [(18, [2, 0, 10, 111]), (9, new byte[12]), (9, avc)]
+                 })
+        {
+            using var source = new MemoryStream(Flv(tags));
+            source.Position = 3;
+            var result = await LagrangeVideoMedia.PrepareAsync(source, generateThumbnail: false, CancellationToken.None);
+            uint expectedDuration = tags.Length == 2 ? 2u : 0;
+            if (result.Size != new Vector2(48, 32) || result.Duration != expectedDuration ||
+                result.Thumbnail is not null || source.Position != 0)
+                throw new Exception("FLV must recover cropped H.264 SPS dimensions without decoding, retain known duration and rewind.");
+        }
+        Console.WriteLine("FLV H.264 SPS fallback without dimensions/metadata and recovery after a malformed script tag passed.");
+    }
+
+    private static async Task FlvMetadata_NormalizesSuppliedCoverAsync()
+    {
+        var bytes = Flv((18, FlvScript(852, 480, 15.088)));
+        using var poster = new SKBitmap(100, 200);
+        using (var canvas = new SKCanvas(poster)) canvas.Clear(SKColors.Red);
+        using var image = SKImage.FromBitmap(poster);
+        using var png = image.Encode(SKEncodedImageFormat.Png, 100);
+        var resources = new List<Stream>();
+        try
+        {
+            var video = await LagrangeMapper.CreateVideoAsync("base64://" + Convert.ToBase64String(bytes),
+                "base64://" + Convert.ToBase64String(png.ToArray()), CancellationToken.None, resources);
+            CheckFileInfo(video, 852, 480, 16);
+            using var pixels = SKBitmap.Decode(resources[1]);
+            if (pixels.Width != 320 || pixels.Height != 180 || pixels.GetPixel(160, 90).Red < 200)
+                throw new Exception("The supplied FLV cover must be retained and normalized using the independently probed dimensions.");
+        }
+        finally
+        {
+            foreach (var resource in resources) await resource.DisposeAsync();
+        }
+    }
+
+    private static async Task FlvMetadata_RejectsMalformedAndTruncatedInputsAsync()
+    {
+        var valid = Flv((18, FlvScript(852, 480, 15.088)));
+        var badVersion = valid.ToArray(); badVersion[3] = 2;
+        var badOffset = valid.ToArray(); BinaryPrimitives.WriteUInt32BigEndian(badOffset.AsSpan(5), uint.MaxValue);
+        var badPreviousSize = valid.ToArray(); badPreviousSize[^1] ^= 1;
+        var invalid = new List<byte[]> { Array.Empty<byte>(), "not a video"u8.ToArray(), badVersion, badOffset, badPreviousSize };
+        invalid.AddRange(Enumerable.Range(1, valid.Length - 1).Select(length => valid[..length]));
+        foreach (var dimensions in new[] { (double.NaN, 480d), (852d, double.PositiveInfinity), (-852d, 480d), (1e9, 480d), (852d, 0d) })
+            invalid.Add(Flv((18, FlvScript(dimensions.Item1, dimensions.Item2, double.NaN))));
+        foreach (var bytes in invalid)
+        {
+            using var source = new MemoryStream(bytes);
+            var result = await LagrangeVideoMedia.PrepareAsync(source, generateThumbnail: true, CancellationToken.None);
+            if (result.Size != Vector2.Zero || result.Duration != 0 || result.Thumbnail is not null || source.Position != 0)
+                throw new Exception("Malformed/truncated FLV must not invent metadata, return a thumbnail or leave the source consumed.");
+        }
+        foreach (double duration in new[] { double.NaN, double.PositiveInfinity, -1 })
+        {
+            using var source = new MemoryStream(Flv((18, FlvScript(852, 480, duration))));
+            var result = await LagrangeVideoMedia.PrepareAsync(source, generateThumbnail: false, CancellationToken.None);
+            if (result.Size != new Vector2(852, 480) || result.Duration != 0 || source.Position != 0)
+                throw new Exception("An invalid FLV duration must not discard otherwise valid dimensions.");
+        }
+        Console.WriteLine("FLV truncated prefixes, invalid headers/tag lengths/numeric metadata and safe stream rewind passed.");
+    }
+
+    private static async Task FlvMetadata_BoundsScanningAndHonorsCancellationAsync()
+    {
+        var script = FlvScript(852, 480, 15.088);
+        var tags = Enumerable.Repeat(((byte)8, Array.Empty<byte>()), 256).Append(((byte)18, script)).ToArray();
+        using (var source = new MemoryStream(Flv(tags)))
+        {
+            var result = await LagrangeVideoMedia.PrepareAsync(source, generateThumbnail: false, CancellationToken.None);
+            if (result.Size != Vector2.Zero || source.Position != 0)
+                throw new Exception("FLV probing must stop at its tag-count limit and rewind the source.");
+        }
+        using (var source = new MemoryStream(Flv((8, new byte[4 * 1024 * 1024]), (18, script))))
+        {
+            var result = await LagrangeVideoMedia.PrepareAsync(source, generateThumbnail: false, CancellationToken.None);
+            if (result.Size != Vector2.Zero || source.Position != 0)
+                throw new Exception("FLV probing must not scan metadata beyond its byte limit.");
+        }
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        using var input = new MemoryStream(Flv((18, script)));
+        bool threw = false;
+        try { await LagrangeVideoMedia.PrepareAsync(input, generateThumbnail: false, cancelled.Token); }
+        catch (OperationCanceledException) { threw = true; }
+        if (!threw || input.Position != 0) throw new Exception("FLV probing must honor caller cancellation.");
+        var recovered = await LagrangeVideoMedia.PrepareAsync(input, generateThumbnail: false, CancellationToken.None);
+        if (recovered.Size != new Vector2(852, 480))
+            throw new Exception("A cancelled preparation must not consume the preparation semaphore.");
+    }
+
+    private static byte[] Flv(params (byte Type, byte[] Payload)[] tags)
+    {
+        using var stream = new MemoryStream();
+        stream.Write(new byte[] { 70, 76, 86, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0 });
+        foreach (var (type, payload) in tags)
+        {
+            byte[] header = new byte[11];
+            header[0] = type;
+            header[1] = (byte)(payload.Length >> 16);
+            header[2] = (byte)(payload.Length >> 8);
+            header[3] = (byte)payload.Length;
+            stream.Write(header);
+            stream.Write(payload);
+            byte[] previous = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(previous, (uint)(payload.Length + 11));
+            stream.Write(previous);
+        }
+        return stream.ToArray();
+    }
+
+    private static byte[] FlvScript(double? width, double? height, double duration, bool wrapped = false)
+    {
+        using var stream = new MemoryStream();
+        void Text(string text, bool marker = false)
+        {
+            if (marker) stream.WriteByte(2);
+            var bytes = Encoding.UTF8.GetBytes(text);
+            stream.WriteByte((byte)(bytes.Length >> 8)); stream.WriteByte((byte)bytes.Length);
+            stream.Write(bytes);
+        }
+        void Number(string name, double value)
+        {
+            Text(name); stream.WriteByte(0);
+            byte[] bytes = new byte[8]; BinaryPrimitives.WriteDoubleBigEndian(bytes, value); stream.Write(bytes);
+        }
+        if (wrapped) Text("@setDataFrame", marker: true);
+        Text("onMetaData", marker: true);
+        stream.WriteByte(wrapped ? (byte)3 : (byte)8);
+        if (!wrapped) stream.Write(new byte[4]); // Intentionally advisory count, not a bound for parsing.
+        Text("encoder"); Text("contract fixture", marker: true);
+        Text("nested"); stream.WriteByte(3); Number("width", 123); stream.Write(new byte[] { 0, 0, 9 });
+        if (width.HasValue) Number("width", width.Value);
+        if (height.HasValue) Number("height", height.Value);
+        Number("duration", duration);
+        stream.Write(new byte[] { 0, 0, 9 });
+        return stream.ToArray();
     }
 
     private static async Task CheckBorrowedMp4SamplesAsync()
