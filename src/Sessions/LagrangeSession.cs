@@ -29,6 +29,34 @@ internal sealed class LagrangeSession
     public BotContext? ActiveContext { get; set; }
     public BotContext Context => ActiveContext ?? throw new InvalidOperationException("Lagrange 适配器尚未启动。");
 
+    internal async Task<BotMessage> SendMessageAsync(long peerId, bool group,
+        Func<BotContext, Func<string, Task<BotMessage?>>, List<Stream>, Task<MessageChain>> buildChain,
+        CancellationToken cancellationToken)
+    {
+        var context = Context;
+        List<Stream> resources = [];
+        BotMessage sent;
+        try
+        {
+            sent = await context.RunMessageOperationAsync(async () =>
+            {
+                var chain = await buildChain(context,
+                    id => ResolveMessageAsync(id, peerId, group, cancellationToken), resources).ConfigureAwait(false);
+                return group
+                    ? await context.SendGroupMessage(peerId, chain).ConfigureAwait(false)
+                    : await context.SendFriendMessage(peerId, chain).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var resource in resources)
+                await resource.DisposeAsync().ConfigureAwait(false);
+        }
+
+        CacheMessage(sent);
+        return sent;
+    }
+
     public void Clear()
     {
         lock (_cacheLock)

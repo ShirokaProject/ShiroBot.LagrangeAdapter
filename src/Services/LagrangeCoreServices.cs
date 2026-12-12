@@ -28,40 +28,24 @@ internal sealed class LagrangeMessageService(LagrangeSession session, LagrangeQq
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (channel.Type is not (ChannelType.Group or ChannelType.Direct))
+            throw LagrangeMapper.Unsupported("发送消息的会话类型");
+
         var peerId = LagrangeMapper.ParseId(channel.Id, "Channel.Id");
-        var context = session.Context;
+        var group = channel.Type == ChannelType.Group;
         if (segments.Count == 1 && segments[0] is RawSegment { Platform: "qq", Kind: "flash_file", Payload: string fileSetId })
         {
-            if (channel.Type is not (ChannelType.Group or ChannelType.Direct))
-                throw LagrangeMapper.Unsupported("闪传卡片的会话类型");
             ArgumentException.ThrowIfNullOrWhiteSpace(fileSetId);
             var messages = qqMessages ?? throw LagrangeMapper.Unsupported("发送闪传卡片");
-            var card = await messages.SendFlashCardAsync(fileSetId.Trim(), peerId, channel.Type == ChannelType.Group,
+            var card = await messages.SendFlashCardAsync(fileSetId.Trim(), peerId, group,
                 cancellationToken).ConfigureAwait(false);
             return new SentMessage(card.Sequence.ToString()) { Timestamp = DateTimeOffset.FromUnixTimeSeconds(card.Time) };
         }
 
-        List<Stream> resources = [];
-        Lagrange.Core.Message.BotMessage sent;
-        try
-        {
-            sent = await context.RunMessageOperationAsync(async () =>
-            {
-                var chain = await LagrangeMapper.ToChainAsync(segments,
-                    id => session.ResolveMessageAsync(id, peerId, channel.Type == ChannelType.Group, cancellationToken),
-                    context, cancellationToken, resources).ConfigureAwait(false);
-                return channel.Type == ChannelType.Group
-                    ? await context.SendGroupMessage(peerId, chain).ConfigureAwait(false)
-                    : await context.SendFriendMessage(peerId, chain).ConfigureAwait(false);
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            foreach (var resource in resources)
-                await resource.DisposeAsync().ConfigureAwait(false);
-        }
-
-        session.CacheMessage(sent);
+        var sent = await session.SendMessageAsync(peerId, group,
+            (context, resolveQuoted, resources) =>
+                LagrangeMapper.ToChainAsync(segments, resolveQuoted, context, cancellationToken, resources),
+            cancellationToken).ConfigureAwait(false);
         return new SentMessage(sent.Sequence.ToString())
         {
             Timestamp = DateTimeOffset.FromUnixTimeSeconds(sent.Time)
