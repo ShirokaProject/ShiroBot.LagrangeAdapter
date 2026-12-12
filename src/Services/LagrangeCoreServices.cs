@@ -7,6 +7,23 @@ namespace ShiroBot.LagrangeAdapter.Services;
 /// <summary>平台无关消息服务的 Lagrange 实现。</summary>
 internal sealed class LagrangeMessageService(LagrangeSession session, LagrangeQqMessageApi? qqMessages = null) : IMessageService
 {
+    private const MessageFeatures SharedFeatures = MessageFeatures.Text | MessageFeatures.Image
+        | MessageFeatures.Audio | MessageFeatures.Video | MessageFeatures.Emoji | MessageFeatures.Quote | MessageFeatures.Raw;
+
+    private static readonly MessageCapabilities DirectCapabilities = new() { NativeFeatures = SharedFeatures };
+    private static readonly MessageCapabilities GroupCapabilities = new()
+    {
+        NativeFeatures = SharedFeatures | MessageFeatures.Mention | MessageFeatures.MentionAll
+    };
+    private static readonly MessageCapabilities UnsupportedCapabilities = new() { NativeFeatures = MessageFeatures.None };
+
+    public MessageCapabilities GetMessageCapabilities(Channel channel) => channel.Type switch
+    {
+        ChannelType.Group => GroupCapabilities,
+        ChannelType.Direct => DirectCapabilities,
+        _ => UnsupportedCapabilities
+    };
+
     public async Task<SentMessage> SendMessageAsync(Channel channel, IReadOnlyList<MessageSegment> segments,
         CancellationToken cancellationToken = default)
     {
