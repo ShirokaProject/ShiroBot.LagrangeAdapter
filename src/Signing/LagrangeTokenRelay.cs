@@ -14,6 +14,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly Uri _base;
     private readonly string _qua;
+    private readonly bool _isIpad;
     private readonly Func<Identity> _identity;
     private readonly Func<string, byte[], CancellationToken, Task<(int Code, byte[] Body)>> _send;
     private readonly CancellationTokenSource _stopping;
@@ -22,12 +23,12 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal LagrangeTokenRelay(LagrangeAdapterConfig config, string qua, Func<Identity> identity,
         Func<string, byte[], CancellationToken, Task<(int, byte[])>> send, CancellationToken stopping,
-        HttpMessageHandler? handler = null)
+        HttpMessageHandler? handler = null, bool isIpad = false)
     {
         _base = new Uri(config.SignServer!.TrimEnd('/') + "/");
         if (_base.Scheme != "https" && !(_base.Scheme == "http" && _base.IsLoopback))
             throw new ArgumentException("Relay requires HTTPS; HTTP is allowed only for loopback tests.");
-        _qua = qua; _identity = identity; _send = send;
+        _qua = qua; _isIpad = isIpad; _identity = identity; _send = send;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         _http = new HttpClient(handler ?? new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = true,
@@ -71,16 +72,23 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
                 {
                     if (client is null || registered != identity)
                     {
-                        var result = await Post("relay/register", new {
-                            uin = identity.Uin.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                            guid = identity.Guid, qua = _qua,
-                            // Verified local facts only; unknown hardware/detector fields are omitted.
-                            features = new[] {
-                                new { id = 1, value = identity.Guid },
-                                new { id = 4, value = RuntimeInformation.OSArchitecture.ToString() },
-                                new { id = 6, value = RuntimeInformation.OSDescription }
-                            }
-                        }, _stopping.Token);
+                        var uinText = identity.Uin.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        object registerPayload = _isIpad
+                            ? new { uin = uinText, guid = identity.Guid, qua = _qua }
+                            : new
+                            {
+                                uin = uinText,
+                                guid = identity.Guid,
+                                qua = _qua,
+                                // Verified local facts only; unknown hardware/detector fields are omitted.
+                                features = new[]
+                                {
+                                    new { id = 1, value = identity.Guid },
+                                    new { id = 4, value = RuntimeInformation.OSArchitecture.ToString() },
+                                    new { id = 6, value = RuntimeInformation.OSDescription }
+                                }
+                            };
+                        var result = await Post("relay/register", registerPayload, _stopping.Token);
                         client = result.GetProperty("client").GetString();
                         if (client is null || client.Length != 64 || client.Any(c => !Uri.IsHexDigit(c)))
                             throw new InvalidDataException("Invalid relay lease.");
@@ -88,7 +96,10 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
                     }
                     using var session = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                     session.CancelAfter(TimeSpan.FromSeconds(40));
-                    using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, "relay/events?client=" + client));
+                    var eventsPath = _isIpad
+                        ? $"relay/events?client={client}&uin={identity.Uin.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+                        : "relay/events?client=" + client;
+                    using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, eventsPath));
                     request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
                     using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, session.Token);
                     response.EnsureSuccessStatusCode();
@@ -126,7 +137,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
     }
     private async Task Handle(string data, string client, Identity identity, CancellationToken cancellation)
     {
-        using var document = JsonDocument.Parse(data);
+        using var document = JsonDocument.Parse(Encoding.UTF8.GetBytes(data));
         var packet = document.RootElement;
         var id = packet.GetProperty("id").GetString()!;
         var command = packet.GetProperty("command").GetString()!;

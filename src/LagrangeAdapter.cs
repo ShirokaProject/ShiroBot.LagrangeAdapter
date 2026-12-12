@@ -190,12 +190,19 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
         if (appInfo?.Any(x => x.Key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase)) == true)
             Logger.Warning("AppInfo 中旧版 NTLoginType 字段在当前上游 V2 中没有对应项，已忽略；建议改用 V2 AppInfo 模板。");
-        var resolved = LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
+        IpadProfileSnapshot? ipadProfile = null;
+        if (protocol == Protocols.IPad && IpadProfileSnapshot.IsNativeSnapshot(appInfo))
+            ipadProfile = IpadProfileSnapshot.ParseNativeSnapshot(appInfo!, config.AccountUin);
+        var resolved = ipadProfile?.ToBotAppInfo() ?? LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
         LagrangeConnectionOptions.ValidatePlatform(protocol, resolved);
         if (!string.IsNullOrWhiteSpace(config.SignServer))
-            _signProvider = protocol is Protocols.AndroidPhone or Protocols.AndroidPad
-                ? new LagrangeAndroidSignProvider(config, _loginCancellation.Token)
-                : new LagrangeSignProvider(config, _loginCancellation.Token);
+            _signProvider = protocol switch
+            {
+                Protocols.IPad => new LagrangeIpadSignProvider(config, _loginCancellation.Token, ipadProfile),
+                Protocols.Harmony => new LagrangeHarmonySignProvider(config, _loginCancellation.Token, config.HarmonyO3Only),
+                Protocols.AndroidPhone or Protocols.AndroidPad => new LagrangeAndroidSignProvider(config, _loginCancellation.Token),
+                _ => new LagrangeSignProvider(config, _loginCancellation.Token)
+            };
         var botConfig = config.CreateBotConfig(protocol);
         botConfig.SignProvider = _signProvider;
         Directory.CreateDirectory(Path.GetDirectoryName(keystorePath)!);
@@ -204,10 +211,58 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         var keystore = fresh
             ? LagrangeConnectionOptions.CreateFreshKeystore(previous ?? saved)
             : saved ?? BotKeystore.CreateEmpty();
-        if (!fresh)
+        if (protocol == Protocols.IPad)
+        {
+            keystore.AndroidId = "";
+            keystore.Qimei = "";
+            if (ipadProfile is not null)
+            {
+                var profileGuid = Convert.FromHexString(ipadProfile.Guid);
+                if (!fresh && LagrangeConnectionOptions.HasSession(keystore) && !keystore.Guid.SequenceEqual(profileGuid))
+                    throw new InvalidDataException("iPad 会话 GUID 与签名设备不一致，请保留备份后重新登录或切换会话。");
+                keystore.Guid = profileGuid;
+            }
+            var configuredName = string.IsNullOrWhiteSpace(config.DeviceName) ? null : config.DeviceName.Trim();
+            if (ipadProfile is not null)
+            {
+                if (configuredName is not null)
+                {
+                    if (!ipadProfile.IsDeviceNameAllowed(configuredName))
+                        throw new ArgumentException($"iPad 设备名与当前型号不一致，应为 \"{ipadProfile.ModelDeviceName}\" 或 \"iPad\"。");
+                    keystore.DeviceName = configuredName;
+                }
+                else if (fresh || !ipadProfile.IsDeviceNameAllowed(keystore.DeviceName))
+                {
+                    keystore.DeviceName = ipadProfile.ModelDeviceName;
+                }
+            }
+            else if (configuredName is not null)
+            {
+                keystore.DeviceName = configuredName;
+            }
+            else if (fresh || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
+            {
+                keystore.DeviceName = IpadProfileSnapshot.DeriveDeviceName(resolved.DeviceModel);
+            }
+        }
+        else if (protocol == Protocols.Harmony)
+        {
+            var configuredName = string.IsNullOrWhiteSpace(config.DeviceName) ? null : config.DeviceName.Trim();
+            if (configuredName is not null)
+            {
+                keystore.DeviceName = configuredName;
+            }
+            else if (fresh || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
+            {
+                keystore.DeviceName = HarmonyDeviceCatalog.DeriveDeviceName(resolved.DeviceModel);
+            }
+        }
+        else if (!fresh)
+        {
             keystore.DeviceName = string.IsNullOrWhiteSpace(config.DeviceName)
                 ? LagrangeConnectionOptions.ResolveDeviceName(keystore.DeviceName)
                 : config.DeviceName.Trim();
+        }
 
         var context = BotFactory.Create(botConfig, keystore, resolved);
         _services.ActiveContext = context;
@@ -223,7 +278,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         _qqMessageApi = new LagrangeQqMessageApi(_session, _qqFileApi);
         _message = new LagrangeMessageService(_session, _qqMessageApi);
 
-        if (config.TokenRelayEnabled && (protocol is Protocols.MacOs or Protocols.AndroidPhone or Protocols.AndroidPad) && Uri.TryCreate(config.SignServer, UriKind.Absolute, out var relayAddress) &&
+        if (config.TokenRelayEnabled && (protocol is Protocols.MacOs or Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony) && Uri.TryCreate(config.SignServer, UriKind.Absolute, out var relayAddress) &&
             (relayAddress.Scheme == "https" || relayAddress.Scheme == "http" && relayAddress.IsLoopback))
         {
             _tokenRelay = new LagrangeTokenRelay(config, resolved.Qua,
@@ -231,7 +286,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 async (command, body, cancellation) => {
                     var result = await context.SendPacket(new Lagrange.Core.Common.Entity.BotSsoPacket(command, body)).AsTask().WaitAsync(cancellation);
                     return (result.RetCode, result.Data.ToArray());
-                }, _loginCancellation.Token);
+                }, _loginCancellation.Token, isIpad: protocol == Protocols.IPad);
         }
         RegisterLifecycleEvents(context, keystorePath, config);
         _eventService.Attach(_session);
@@ -262,8 +317,10 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             if (!_started) return new PluginActionResult(false, "请先启动适配器。");
             var config = LoadAdapterConfig(Config);
-            if (config.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase))
-                return new PluginActionResult(false, "当前 Lagrange 内核未实现 Android 扫码登录，请在 QQ 登录页使用账号密码。");
+            if (config.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) ||
+                config.EffectiveProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) ||
+                config.EffectiveProtocol.Equals("Harmony", StringComparison.OrdinalIgnoreCase))
+                return new PluginActionResult(false, "当前 Lagrange 内核未实现 Android / iPad / Harmony 扫码登录，请在 QQ 登录页使用账号密码。");
             var previous = _services.ActiveContext?.Keystore;
             await ClearConnectionAsync();
             await InitializeConnectionAsync(config, true, previous); // Regenerate the device and bypass saved tickets.
@@ -638,7 +695,7 @@ public sealed class LagrangeAdapterConfig
     public bool AutoLogin { get; set; } = false;
 
     [ConfigField("选择内置版本会自动设置平台和 AppInfo；自定义时使用下面的平台、内联/文件或远端 AppInfo。签名服务地址仍需与版本匹配。", Label = "协议版本", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 5, Type = "select",
-        Options = ["Mac 7.0.3-54395", "AndroidPad 9.3.80-16750", "自定义"])]
+        Options = ["Mac 7.0.3-54395", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "Harmony 9.2.71", "自定义"])]
     public string AppInfoPreset { get; set; } = "自定义";
 
     internal string EffectiveProtocol => LagrangeAppInfoPresets.Protocol(AppInfoPreset) ?? Protocol;
@@ -654,8 +711,8 @@ public sealed class LagrangeAdapterConfig
         GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 30, Placeholder = "appinfo.example.json")]
     public string? AppInfoPath { get; set; } = "";
 
-    /// <summary>签名基础地址；根据 PC / Android 协议自动选择对应接口。</summary>
-    [ConfigField("PC 追加 /api/sign/sec-sign；Android 追加 /sign、/energy、/get_tlv553。路径 Token 地址可直接填写，SignToken 留空。", Label = "签名服务地址", Group = "sign", GroupLabel = "签名服务",
+    /// <summary>签名基础地址；根据 PC / Android / iPad / Harmony 协议自动选择对应接口。</summary>
+    [ConfigField("PC 追加 /api/sign/sec-sign；Android 追加 /sign、/energy、/get_tlv553；iPad 追加 /sign、/energy、/attach；Harmony 默认仅调用 /sign。路径 Token 地址可直接填写，SignToken 留空。", Label = "签名服务地址", Group = "sign", GroupLabel = "签名服务",
         GroupOrder = 30, Order = 20, Placeholder = "http://127.0.0.1:8080")]
     public string? SignServer { get; set; } = "";
 
@@ -728,8 +785,8 @@ public sealed class LagrangeAdapterConfig
         if (HighwayConcurrent == 0) throw new ArgumentOutOfRangeException(nameof(HighwayConcurrent));
         if (protocol == Protocols.AndroidWatch)
             throw new ArgumentException("当前 Lagrange 内核未实现 AndroidWatch 登录，请选择 AndroidPhone 或 AndroidPad。");
-        if (protocol is Protocols.AndroidPhone or Protocols.AndroidPad && string.IsNullOrWhiteSpace(SignServer))
-            throw new ArgumentException("Android 协议需要填写与 AppInfo 对应的签名服务地址。");
+        if (protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony && string.IsNullOrWhiteSpace(SignServer))
+            throw new ArgumentException($"{protocol} 协议需要填写与 AppInfo 对应的签名服务地址。");
         if (AppInfoPreset == "自定义" && FetchAppInfo && (string.IsNullOrWhiteSpace(SignServer) || !string.IsNullOrWhiteSpace(AppInfo) || !string.IsNullOrWhiteSpace(AppInfoPath)))
             throw new ArgumentException("FetchAppInfo 需要 SignServer，且不能同时指定 AppInfo 或 AppInfoPath。");
         if (AppInfoPreset == "自定义" && !string.IsNullOrWhiteSpace(AppInfo) && !string.IsNullOrWhiteSpace(AppInfoPath))
@@ -771,18 +828,21 @@ public sealed class LagrangeAdapterConfig
         GroupLabel = "登录", GroupOrder = 10, Order = 35, Placeholder = "Shiro-123456")]
     public string DeviceName { get; set; } = "";
 
-    [ConfigField("默认开启；Mac、Android 协议使用现有签名地址和 Token，主动连接 SSE 并回传签名配置任务结果。无需公网端口；不支持的服务保持普通签名。", Label = "签名配置 relay", Group = "protocol", Order = 60)]
+    [ConfigField("默认开启；Mac、Android、iPad、Harmony 协议使用现有签名地址和 Token，主动连接 SSE 并回传签名配置任务结果。无需公网端口；不支持的服务保持普通签名。", Label = "签名配置 relay", Group = "protocol", Order = 60)]
     public bool TokenRelayEnabled { get; set; } = true;
+
+    [ConfigField("默认开启；Harmony 协议仅调用 O3 /sign 并省略 Android 专用的 /energy、/get_tlv553 请求及 TLV 0x544 / 0x553。仅当签名服务实现了鸿蒙 energy/TLV553 时关闭。", Label = "Harmony 仅 O3 签名模式", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 65)]
+    public bool HarmonyO3Only { get; set; } = true;
 
     /// <summary>密码。留空使用二维码登录(推荐,首次扫码后 keystore 自动续期)。</summary>
     [ConfigField("仅自动密码登录需要。建议通过登录页面输入，避免把密码保存到配置。", Label = "登录密码", Group = "login", GroupLabel = "登录",
         GroupOrder = 10, Order = 30, Type = "password")]
     public string? Password { get; set; } = "";
 
-    /// <summary>协议: Linux / Windows / MacOs / AndroidPhone / AndroidPad / AndroidWatch。默认 Linux。</summary>
+    /// <summary>协议: Linux / Windows / MacOs / AndroidPhone / AndroidPad / AndroidWatch / IPad / Harmony。默认 Linux。</summary>
     [ConfigField("选择与签名服务和 AppInfo 对应的平台。", Label = "客户端平台", Group = "protocol", GroupLabel = "协议与 AppInfo",
         GroupOrder = 20, Order = 10, Type = "select",
-        Options = ["Linux", "Windows", "MacOs", "AndroidPhone", "AndroidPad"])]
+        Options = ["Linux", "Windows", "MacOs", "AndroidPhone", "AndroidPad", "IPad", "Harmony"])]
     public string Protocol { get; set; } = "Linux";
 
     /// <summary>keystore 保存路径,留空则保存在适配器配置目录。</summary>

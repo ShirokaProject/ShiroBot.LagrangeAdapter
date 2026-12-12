@@ -19,7 +19,7 @@ let busy=false,stopped=false,lastImage='',challenge=null,qrSupported=true;
 const labels={ready:'待登录',waiting_scan:'等待扫码',waiting_confirm:'等待手机确认',logging_in:'正在登录',online:'已登录',expired:'二维码已过期',failed:'登录失败',captcha:'需要滑块验证',sms:'需要短信验证',device:'需要设备验证',offline:'已离线'};
 function render(s){
   $('message').textContent=s.error||(Array.isArray(s.checks)?s.checks.map(c=>`${c.operation}: ${c.ok?'正常':c.error}`).join('；'):'');
-  $('refresh-session').hidden=!s.online||!s.protocol?.startsWith('Android');$('check-connection').hidden=!s.online;
+  $('refresh-session').hidden=!s.online||(!s.protocol?.startsWith('Android')&&s.protocol!=='Harmony');$('check-connection').hidden=!s.online;
   $('status').textContent=labels[s.status]||'待登录';
   $('account').textContent=s.online?`${s.name||'QQ'} · ${s.uin}`:`${s.protocol||'QQ'} · 选择登录方式`;
   qrSupported=s.qrSupported!==false;
@@ -29,17 +29,17 @@ function render(s){
   if(show&&lastImage!==s.qr){lastImage=s.qr;$('qr').src='data:image/png;base64,'+s.qr}
   $('scan').textContent=s.qr?'刷新二维码':'获取二维码';
   $('scan').disabled=busy||!qrSupported;
-  $('scan-hint').textContent=qrSupported?'使用手机 QQ 扫码，并在手机上确认登录。':'当前 Lagrange 内核的 Android 协议请使用账号密码登录。';
+  $('scan-hint').textContent=qrSupported?'使用手机 QQ 扫码，并在手机上确认登录。':'当前协议请使用右侧账号密码登录。';
   const newChallenge=!!s.verificationId&&challenge?.id!==s.verificationId;
   if(challenge?.id!==s.verificationId){['ticket','randstr','code','captcha-result'].forEach(id=>$(id).value='')}
   challenge=s.verificationId?{id:s.verificationId,url:s.verificationUrl||''}:null;
   $('verify').hidden=!['captcha','sms','device'].includes(s.status);
   $('captcha').hidden=s.status!=='captcha';$('sms').hidden=s.status!=='sms';
-  const android=s.protocol?.startsWith('Android')===true;
-  $('randstr').required=!android;
-  $('randstr').hidden=android;$('randstr-label').hidden=android;
-  $('captcha-result').hidden=android;$('captcha-result-label').hidden=android;
-  $('ticket').placeholder=android?'粘贴 Ticket 或结果 JSON':'';
+  const ticketOnly=s.protocol?.startsWith('Android')===true||s.protocol==='Harmony';
+  $('randstr').required=!ticketOnly;
+  $('randstr').hidden=ticketOnly;$('randstr-label').hidden=ticketOnly;
+  $('captcha-result').hidden=ticketOnly;$('captcha-result-label').hidden=ticketOnly;
+  $('ticket').placeholder=ticketOnly?'粘贴 Ticket 或结果 JSON':'';
   $('verify-title').textContent=labels[s.status]||'完成登录验证';
   $('phone').textContent=s.verificationPhone||'';
   $('url').textContent=challenge?.url||'';

@@ -91,7 +91,20 @@ internal sealed class LagrangeSession
     public BotMessage? FindMessage(ulong sequence, long peer, bool group)
     {
         lock (_cacheLock)
-            return _messages.GetValueOrDefault((peer, group, sequence));
+        {
+            if (_messages.TryGetValue((peer, group, sequence), out var message)) return message;
+            if (group || sequence == 0) return null;
+            // Private SourceMsg.orig_seqs can carry the sender's client sequence.
+            // Aliases remain scoped to this conversation and must resolve unambiguously.
+            BotMessage? matched = null;
+            foreach (var (key, candidate) in _messages)
+            {
+                if (key.Peer != peer || key.Group || candidate.Type != MessageType.Private || candidate.ClientSequence != sequence) continue;
+                if (matched is not null) return null;
+                matched = candidate;
+            }
+            return matched;
+        }
     }
 
     public async Task<BotMessage?> ResolveMessageAsync(string messageId, long peer, bool group, CancellationToken cancellationToken = default)

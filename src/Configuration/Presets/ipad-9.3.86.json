@@ -1,0 +1,23 @@
+{
+  "Os": "iPadOS",
+  "Kernel": "iPadOS",
+  "VendorOs": "iPadOS",
+  "Qua": "V1_IPH_SQ_RDM_ASSEMBLY3_9.3.86",
+  "CurrentVersion": "9.3.86",
+  "PtVersion": "9.3.86",
+  "SsoVersion": 22,
+  "PackageName": "com.tencent.mqq",
+  "ApkSignatureMd5": [],
+  "SdkInfo": {
+    "SdkBuildTime": 0,
+    "SdkVersion": "6.2.2.0803",
+    "MiscBitMap": 217579516,
+    "SubSigMap": 0,
+    "MainSigMap": 16252734
+  },
+  "AppId": 16,
+  "SubAppId": 537401682,
+  "AppClientVersion": 0,
+  "DeviceModel": "iPad13,16",
+  "OsVersion": "17.7"
+}

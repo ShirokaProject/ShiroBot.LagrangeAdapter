@@ -75,17 +75,14 @@ internal sealed class LagrangeMessageService(LagrangeSession session, LagrangeQq
         }
 
         var peerId = LagrangeMapper.ParseId(channel.Id, "Channel.Id");
-        var messages = channel.Type == ChannelType.Group
-            ? await session.Context.GetGroupMessage(peerId, sequence, sequence).ConfigureAwait(false)
-            : await session.Context.GetC2CMessage(peerId, sequence, sequence).ConfigureAwait(false);
-
-        var message = messages.FirstOrDefault();
+        var message = await session.Context.RunMessageOperationAsync(
+            () => session.ResolveMessageAsync(messageId, peerId, channel.Type == ChannelType.Group, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         if (message is null)
         {
             return null;
         }
 
-        session.CacheMessage(message);
         return LagrangeMapper.ToMessageEvent(message, session.Context.BotUin.ToString());
     }
 

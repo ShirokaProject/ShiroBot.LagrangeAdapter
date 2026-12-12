@@ -717,9 +717,10 @@ internal sealed class LagrangeQqSystemApi(LagrangeSession session) : IQSystemApi
             QqProtocolType = context.Config.Protocol switch
             {
                 Protocols.AndroidPhone => "android_phone", Protocols.AndroidPad => "android_pad",
+                Protocols.IPad => "ipad", Protocols.Harmony => "harmony",
                 Protocols.MacOs => "macos", _ => context.Config.Protocol.ToString().ToLowerInvariant()
             },
-            QqProtocolVersion = context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad ? context.AppInfo.PtVersion : context.AppInfo.CurrentVersion
+            QqProtocolVersion = context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony ? context.AppInfo.PtVersion : context.AppInfo.CurrentVersion
         });
     }
 

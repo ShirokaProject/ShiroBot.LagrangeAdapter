@@ -8,6 +8,8 @@ internal static class LagrangeAppInfoPresets
     {
         "Mac 7.0.3-54395" => "MacOs",
         "AndroidPad 9.3.80-16750" => "AndroidPad",
+        "iPad 9.3.86" => "IPad",
+        "Harmony 9.2.71" => "Harmony",
         "自定义" => null,
         _ => throw new ArgumentException("未知 AppInfo 预设。")
     };
@@ -16,6 +18,8 @@ internal static class LagrangeAppInfoPresets
         var file = preset switch {
             "Mac 7.0.3-54395" => "mac-7.0.3-54395",
             "AndroidPad 9.3.80-16750" => "android-pad-9.3.80-16750",
+            "iPad 9.3.86" => "ipad-9.3.86",
+            "Harmony 9.2.71" => "harmony-9.2.71",
             "自定义" => null,
             _ => throw new ArgumentException("未知 AppInfo 预设。")
         };

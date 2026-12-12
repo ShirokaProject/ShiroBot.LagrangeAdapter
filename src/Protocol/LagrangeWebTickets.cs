@@ -188,7 +188,7 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
         {
             if (_skey.Expires > DateTimeOffset.UtcNow) return _skey.Key;
             var saved = context.Keystore.WLoginSigs.SKey;
-            if (context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad && saved is { Length: > 0 })
+            if (context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony && saved is { Length: > 0 })
                 return Encoding.UTF8.GetString(saved);
 
             var uri = await CreateLoginUriAsync(new Uri("https://h5.qzone.qq.com/qqnt/qzoneinpcqq/friend?refresh=0&clientuin=0&darkMode=0"), token);

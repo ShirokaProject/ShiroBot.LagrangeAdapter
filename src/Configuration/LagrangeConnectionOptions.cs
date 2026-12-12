@@ -23,6 +23,8 @@ internal static class LagrangeConnectionOptions
     {
         if (!BotAppInfo.ProtocolToAppInfo.TryGetValue(protocol, out var defaults))
             throw new ArgumentException($"不支持的协议: {protocol}");
+        if (protocol == Protocols.IPad && IpadProfileSnapshot.IsNativeSnapshot(overrides))
+            return IpadProfileSnapshot.ParseNativeSnapshot(overrides!).ToBotAppInfo();
         var node = JsonSerializer.SerializeToNode(defaults, Json)!.AsObject();
         if (overrides is null)
             return node.Deserialize<BotAppInfo>(Json) ?? throw new InvalidDataException("AppInfo 不能为空。");
@@ -46,7 +48,8 @@ internal static class LagrangeConnectionOptions
                 x.Equals("ApkSignatureMd5", StringComparison.OrdinalIgnoreCase));
             if (signatureKey is not null && modern[signatureKey] is JsonArray signature)
             {
-                if (signature.Count != 16) throw new InvalidDataException("AppInfo.ApkSignatureMd5 必须为 16 字节。");
+                if (signature.Count != 16 && !(protocol is Protocols.IPad or Protocols.Harmony && signature.Count == 0))
+                    throw new InvalidDataException("AppInfo.ApkSignatureMd5 必须为 16 字节。");
                 var bytes = new byte[signature.Count];
                 for (var i = 0; i < bytes.Length; i++)
                 {
@@ -66,7 +69,7 @@ internal static class LagrangeConnectionOptions
 
     private static void ValidateAndroidLogin(Protocols protocol, BotAppInfo info)
     {
-        if (protocol is not (Protocols.AndroidPhone or Protocols.AndroidPad)) return;
+        if (protocol is not (Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.Harmony)) return;
         if (info.WtLoginSsoProtocol is not (10 or 12))
             throw new InvalidDataException("AppInfo.WtLoginSsoProtocol 仅支持 10 或 12。");
         if (info.WtLoginPublicKey is not { } key) return;
@@ -97,6 +100,8 @@ internal static class LagrangeConnectionOptions
             Protocols.MacOs => os is not ("mac" or "macos" or "osx"),
             Protocols.Windows => os is not ("windows" or "win"),
             Protocols.AndroidPhone or Protocols.AndroidPad => os != "android",
+            Protocols.IPad => os is not ("ipados" or "ipad" or "ios"),
+            Protocols.Harmony => os is not ("harmony" or "harmonyos" or "ohos"),
             _ => false
         };
         if (mismatch)
@@ -135,7 +140,9 @@ internal static class LagrangeConnectionOptions
                              .FirstOrDefault(x => x.Equals(key, StringComparison.OrdinalIgnoreCase))
                          ?? throw new InvalidDataException($"未知 AppInfo 字段: {key}");
             if (value is null) throw new InvalidDataException($"AppInfo.{key} 不能为空。");
-            if (target[actual] is JsonObject child && value is JsonObject patch) Merge(child, patch);
+            if (actual.Equals("ReportTlvs", StringComparison.OrdinalIgnoreCase))
+                target[actual] = value.DeepClone();
+            else if (target[actual] is JsonObject child && value is JsonObject patch) Merge(child, patch);
             else target[actual] = value.DeepClone();
         }
     }

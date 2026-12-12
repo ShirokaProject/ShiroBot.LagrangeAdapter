@@ -1,0 +1,27 @@
+{
+  "Os": "Harmony",
+  "Kernel": "Linux",
+  "VendorOs": "HarmonyOS",
+  "Qua": "",
+  "CurrentVersion": "9.2.71",
+  "PtVersion": "9.2.71",
+  "SsoVersion": 22,
+  "PackageName": "com.tencent.mqq",
+  "ApkSignatureMd5": [],
+  "SdkInfo": {
+    "SdkBuildTime": 1757058014,
+    "SdkVersion": "6.0.0.2589",
+    "MiscBitMap": 150470524,
+    "SubSigMap": 66560,
+    "MainSigMap": 16724722
+  },
+  "AppId": 16,
+  "SubAppId": 537390531,
+  "AppClientVersion": 0,
+  "DeviceBrand": "HUAWEI",
+  "DeviceModel": "ALN-AL00",
+  "OsVersion": "5.0.0",
+  "OsBuild": "5.0.0.123",
+  "KernelVersion": "Linux version 5.10.198-ohos",
+  "DeviceFingerprint": "ALN-AL00 5.0.0.123(SP8C00E123R4P2)"
+}

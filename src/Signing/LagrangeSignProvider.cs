@@ -591,7 +591,7 @@ internal sealed class LagrangeSignProvider : BotSignProvider, IDisposable
         var platform = protocol switch
         {
             Protocols.Windows => "WIN", Protocols.MacOs => "MAC", Protocols.Linux => "LNX",
-            Protocols.None or Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.AndroidWatch =>
+            Protocols.None or Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.AndroidWatch or Protocols.IPad or Protocols.Harmony =>
                 throw new NotSupportedException("Lagrange V2 PC 签名只支持 Windows、MacOs 和 Linux。"),
             _ => throw new NotSupportedException("Lagrange V2 PC 签名只支持 Windows、MacOs 和 Linux。")
         };

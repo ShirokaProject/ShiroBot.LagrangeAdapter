@@ -43,7 +43,9 @@ public partial class LagrangeAdapter
             ["verificationPhone"] = _verificationPhone,
             ["verificationId"] = _verificationId,
             ["protocol"] = CurrentConfigValue.EffectiveProtocol,
-            ["qrSupported"] = !CurrentConfigValue.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase),
+            ["qrSupported"] = !CurrentConfigValue.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) &&
+                              !CurrentConfigValue.EffectiveProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) &&
+                              !CurrentConfigValue.EffectiveProtocol.Equals("Harmony", StringComparison.OrdinalIgnoreCase),
             ["passwordlessSmsSupported"] = CurrentConfigValue.EffectiveProtocol is "AndroidPhone" or "AndroidPad"
         };
     }
@@ -60,7 +62,7 @@ public partial class LagrangeAdapter
         if (!ReferenceEquals(_services.ActiveContext, context)) return;
         _verificationUrl = Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0
             ? uri.AbsoluteUri : null;
-        if (status == "captcha" && context.Config.Protocol is Lagrange.Core.Common.Protocols.AndroidPhone or Lagrange.Core.Common.Protocols.AndroidPad)
+        if (status == "captcha" && context.Config.Protocol is Lagrange.Core.Common.Protocols.AndroidPhone or Lagrange.Core.Common.Protocols.AndroidPad or Lagrange.Core.Common.Protocols.IPad or Lagrange.Core.Common.Protocols.Harmony)
             _verificationUrl = AndroidCaptchaHelperUrl(_verificationUrl, context.BotUin);
         _verificationPhone = phone;
         _verificationId = Guid.NewGuid().ToString("N");
@@ -245,8 +247,10 @@ public partial class LagrangeAdapter
                     {
                         var ticket = arguments?["ticket"]?.GetValue<string>() ?? "";
                         var randstr = arguments?["randstr"]?.GetValue<string>() ?? "";
+                        var ticketOnlyCaptcha = _services.Context.Config.Protocol.ToString().StartsWith("Android", StringComparison.Ordinal) ||
+                                                _services.Context.Config.Protocol == Lagrange.Core.Common.Protocols.Harmony;
                         if (ticket.Length is 0 or > 8192 || randstr.Length > 1024 ||
-                            (randstr.Length == 0 && !_services.Context.Config.Protocol.ToString().StartsWith("Android", StringComparison.Ordinal)) || _loginStatus != "captcha")
+                            (randstr.Length == 0 && !ticketOnlyCaptcha) || _loginStatus != "captcha")
                             throw new ArgumentException("当前无滑块验证请求，或验证结果无效。");
                         if (ticket.StartsWith("terror_", StringComparison.OrdinalIgnoreCase))
                             throw new ArgumentException("验证码页面加载失败，请重新打开验证链接；terror_ 不是有效 Ticket。");
