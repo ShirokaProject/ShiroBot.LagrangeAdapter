@@ -783,34 +783,17 @@ internal sealed partial class LagrangeQqMessageApi(LagrangeSession session, Lagr
         IReadOnlyList<QOutgoingSegment> segments, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var context = session.Context;
-        var parsedPeer = LagrangeMapper.ParseId(peerId, "peerId");
-        List<Stream> resources = [];
-        Lagrange.Core.Message.BotMessage sent;
-        try
-        {
-            sent = await context.RunMessageOperationAsync(async () =>
+        var parsedPeer = LagrangeMapper.ParseId(peerId, nameof(peerId));
+        var sent = await session.SendMessageAsync(parsedPeer, scene == QMessageScene.Group,
+            async (context, resolveQuoted, resources) =>
             {
                 var chain = new Lagrange.Core.Message.MessageChain();
                 foreach (var segment in segments)
-                {
-                    await LagrangeMapper.AppendQqSegmentAsync(chain, segment,
-                        id => session.ResolveMessageAsync(id, parsedPeer, scene == QMessageScene.Group, cancellationToken),
+                    await LagrangeMapper.AppendQqSegmentAsync(chain, segment, resolveQuoted,
                         context, cancellationToken, resources).ConfigureAwait(false);
-                }
 
-                return scene == QMessageScene.Group
-                    ? await context.SendGroupMessage(parsedPeer, chain).ConfigureAwait(false)
-                    : await context.SendFriendMessage(parsedPeer, chain).ConfigureAwait(false);
+                return chain;
             }, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            foreach (var resource in resources)
-                await resource.DisposeAsync().ConfigureAwait(false);
-        }
-
-        session.CacheMessage(sent);
         return new QSentMessage(sent.Sequence.ToString(), DateTimeOffset.FromUnixTimeSeconds(sent.Time));
     }
 

@@ -6,7 +6,10 @@ using Lagrange.Core.Common.Interface;
 using Lagrange.Core.Message;
 using Lagrange.Core.Message.Entities;
 using ShiroBot.LagrangeAdapter;
+using ShiroBot.LagrangeAdapter.Services;
 using ShiroBot.Model.QQ;
+using ShiroBot.SDK.Adapter;
+using ShiroBot.SDK.Models;
 
 namespace ContractChecks;
 
@@ -14,6 +17,21 @@ internal static class ParityChecks
 {
     internal static async Task Run()
     {
+        IMessageService messages = new LagrangeMessageService(new LagrangeSession());
+        const MessageFeatures directFeatures = MessageFeatures.Text | MessageFeatures.Image | MessageFeatures.Audio
+            | MessageFeatures.Video | MessageFeatures.Emoji | MessageFeatures.Quote | MessageFeatures.Raw;
+        var direct = new Channel("123", ChannelType.Direct);
+        var group = new Channel("123", ChannelType.Group);
+        var thread = messages.GetMessageCapabilities(new Channel("123", ChannelType.Thread));
+        if (messages.GetMessageCapabilities(direct).NativeFeatures != directFeatures ||
+            messages.GetMessageCapabilities(group).NativeFeatures != (directFeatures | MessageFeatures.Mention | MessageFeatures.MentionAll) ||
+            thread.NativeFeatures != MessageFeatures.None)
+            throw new Exception("群聊和私聊应声明原生语音，仅群聊声明提及，其他会话及内联文件不受支持。");
+
+        var voice = new OutgoingMessage { Segments = [new AudioSegment("base64://AA==")] };
+        if (!messages.AssessMessage(group, voice).IsSupported || !messages.AssessMessage(direct, voice).IsSupported)
+            throw new Exception("SDK 应允许群聊和私聊发送原生语音。");
+
         ReaderBoundsChecks();
         MapEntryBoundsChecks();
         WriterBoundsChecks();
