@@ -30,6 +30,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private CancellationTokenSource? _loginCancellation;
     private Task? _loginTask;
     private BotSignProvider? _signProvider;
+    private LagrangeMusicCardSigner? _musicCardSigner;
     private LagrangeTokenRelay? _tokenRelay;
     private TaskCompletionSource<string>? _qrReady;
     private bool _started;
@@ -281,7 +282,11 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
 
         var context = BotFactory.Create(botConfig, keystore, resolved);
+        _musicCardSigner = string.IsNullOrWhiteSpace(config.MusicSignServer)
+            ? null
+            : new LagrangeMusicCardSigner(config, _loginCancellation.Token);
         _services.ActiveContext = context;
+        _services.MusicCardSigner = _musicCardSigner;
         _session = _services;
         _channel = new LagrangeChannelService(_session);
         _user = new LagrangeUserService(_session);
@@ -498,6 +503,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
 
         _services.Clear();
+        _services.MusicCardSigner = null;
         _qqFriendApi = null;
         _qqGroupApi = null;
         _qqFileApi = null;
@@ -506,6 +512,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         if (context is not null) await context.DisposeAsync();
         (_signProvider as IDisposable)?.Dispose();
         _signProvider = null;
+        _musicCardSigner?.Dispose();
+        _musicCardSigner = null;
         _loginCancellation?.Dispose();
         _loginCancellation = null;
     }
@@ -750,6 +758,16 @@ public sealed class LagrangeAdapterConfig
         Order = 50, Min = 1, Max = 600)]
     public int SignTimeoutSeconds { get; set; } = 30;
 
+    /// <summary>音卡签名服务地址；发送未签名的 QQ 音乐卡片时自动调用签名。</summary>
+    [ConfigField("发送未签名的音乐卡片时自动调用此地址签卡（例如 SignAuther 的 /music/sign 或 /music/<Token>）；留空则原样发送。", Label = "音卡签名地址", Group = "sign", GroupLabel = "签名服务",
+        GroupOrder = 30, Order = 60, Placeholder = "http://127.0.0.1:18103/music/sign")]
+    public string? MusicSignServer { get; set; } = "";
+
+    /// <summary>音卡签名服务的 Bearer Token；若与签名服务同源且留空则自动复用 SignToken。</summary>
+    [ConfigField("以 Authorization: Bearer 发送；若与签名服务同源且留空则自动复用签名服务 Token。路径 Token 地址请留空。", Label = "音卡签名 Token", Group = "sign", GroupLabel = "签名服务",
+        GroupOrder = 30, Order = 70, Type = "password")]
+    public string MusicSignToken { get; set; } = "";
+
     [ConfigField("连接中断后由上游协议库自动重新连接。", Label = "断线自动重连", Group = "network", GroupLabel = "连接与日志", GroupOrder = 40,
         Order = 20)]
     public bool AutoReconnect { get; set; } = true;
@@ -809,13 +827,18 @@ public sealed class LagrangeAdapterConfig
             throw new ArgumentException("FetchAppInfo 需要 SignServer，且不能同时指定 AppInfo 或 AppInfoPath。");
         if (AppInfoPreset == "自定义" && !string.IsNullOrWhiteSpace(AppInfo) && !string.IsNullOrWhiteSpace(AppInfoPath))
             throw new ArgumentException("AppInfo 与 AppInfoPath 只能设置一个。");
-        foreach (var address in new[] { SignServer, SignProxyUrl }.Where(x => !string.IsNullOrWhiteSpace(x)))
+        foreach (var address in new[] { SignServer, SignProxyUrl, MusicSignServer }.Where(x => !string.IsNullOrWhiteSpace(x)))
             if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
                 uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
                 throw new ArgumentException("签名服务和代理必须为完整 HTTP(S) 地址。");
         if (!string.IsNullOrWhiteSpace(SignToken) && Uri.TryCreate(SignServer, UriKind.Absolute, out var signUri) &&
             signUri.Segments.Any(x => Uri.UnescapeDataString(x).StartsWith("ss_", StringComparison.Ordinal)))
             throw new ArgumentException("路径 Token 和 SignToken 不能同时设置。");
+        if (!string.IsNullOrWhiteSpace(MusicSignToken) && Uri.TryCreate(MusicSignServer, UriKind.Absolute, out var musicUri) &&
+            musicUri.Segments.Any(x => Uri.UnescapeDataString(x).StartsWith("ss_", StringComparison.Ordinal)))
+            throw new ArgumentException("音卡路径 Token 和 MusicSignToken 不能同时设置。");
+        if (string.IsNullOrWhiteSpace(MusicSignServer) && !string.IsNullOrWhiteSpace(MusicSignToken))
+            throw new ArgumentException("设置音卡签名 Token 前，请先填写音卡签名地址。");
         if (requireSignServer && string.IsNullOrWhiteSpace(SignServer) &&
             (!string.IsNullOrWhiteSpace(SignToken) || !string.IsNullOrWhiteSpace(SignProxyUrl)))
             throw new ArgumentException("设置签名 Token 或代理前，请先填写 SignServer。");

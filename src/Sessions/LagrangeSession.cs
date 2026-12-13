@@ -28,6 +28,7 @@ internal sealed class LagrangeSession
 
     public BotContext? ActiveContext { get; set; }
     public BotContext Context => ActiveContext ?? throw new InvalidOperationException("Lagrange 适配器尚未启动。");
+    internal LagrangeMusicCardSigner? MusicCardSigner { get; set; }
 
     internal async Task<BotMessage> SendMessageAsync(long peerId, bool group,
         Func<BotContext, Func<string, Task<BotMessage?>>, List<Stream>, Task<MessageChain>> buildChain,
@@ -42,6 +43,8 @@ internal sealed class LagrangeSession
             {
                 var chain = await buildChain(context,
                     id => ResolveMessageAsync(id, peerId, group, cancellationToken), resources).ConfigureAwait(false);
+                if (MusicCardSigner is { } musicSigner)
+                    await musicSigner.SignUnsignedCardsAsync(chain, cancellationToken).ConfigureAwait(false);
                 return group
                     ? await context.SendGroupMessage(peerId, chain).ConfigureAwait(false)
                     : await context.SendFriendMessage(peerId, chain).ConfigureAwait(false);

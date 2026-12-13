@@ -102,10 +102,11 @@ internal static class LagrangeSecrets
 {
     internal static string Redact(string text, LagrangeAdapterConfig config)
     {
-        List<string?> secrets = [config.RuntimePassword, config.SignToken, config.SignServer];
-        if (Uri.TryCreate(config.SignServer, UriKind.Absolute, out var uri))
-            secrets.AddRange(uri.Segments.Select(Uri.UnescapeDataString).Select(x => x.Trim('/'))
-                .Where(x => x.StartsWith("ss_", StringComparison.Ordinal)));
+        List<string?> secrets = [config.RuntimePassword, config.SignToken, config.SignServer, config.MusicSignToken, config.MusicSignServer];
+        foreach (var raw in new[] { config.SignServer, config.MusicSignServer })
+            if (Uri.TryCreate(raw, UriKind.Absolute, out var uri))
+                secrets.AddRange(uri.Segments.Select(Uri.UnescapeDataString).Select(x => x.Trim('/'))
+                    .Where(x => x.StartsWith("ss_", StringComparison.Ordinal)));
         foreach (var secret in secrets.Where(x => !string.IsNullOrEmpty(x)).OrderByDescending(x => x!.Length))
         {
             text = text.Replace(secret!, "[已隐藏]", StringComparison.Ordinal);

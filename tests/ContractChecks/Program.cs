@@ -114,6 +114,7 @@ await HighwayUploadChecks.Run();
 await VideoMediaChecks.Run();
 await WebTicketChecks.Run();
 await MusicCookieChecks.Run();
+await MusicCardSignChecks.Run();
 var adapterMetadata = typeof(LagrangeAdapter).GetCustomAttribute<ShiroBot.SDK.Core.BotAdapterAttribute>()!;
 var releaseVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
 if (adapterMetadata.Id != "lagrange" || string.IsNullOrWhiteSpace(releaseVersion) || adapterMetadata.Version != releaseVersion ||
