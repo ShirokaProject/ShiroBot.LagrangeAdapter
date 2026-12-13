@@ -14,6 +14,12 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.25
+
+- 新增 iPad 9.3.86 与 Harmony 9.2.71（O3-only）协议支持、内置 AppInfo 预设与统一扁平 `/appinfo` + 远端 `Guid` 对齐。
+- 登录验证改为适配器内建本机滑块页（不再依赖外网 ticket-helper），支持直接粘贴验证 JSON，且密码仅在登录页输入、不写入配置。
+- 新增音卡签名地址配置（`music_sign_server` / `music_sign_token`），发送未签名 QQ 音乐卡片时自动签名。
+
 ## v0.1.24
 
 - QQ 服务器选择时，单次 Ping 探测超时从 1 秒延长到 60 秒。连接关闭时会取消正在进行的探测。
