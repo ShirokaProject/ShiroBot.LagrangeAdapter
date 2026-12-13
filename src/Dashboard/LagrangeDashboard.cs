@@ -12,7 +12,6 @@ public partial class LagrangeAdapter
     private string? _verificationUrl;
     private string? _verificationPhone;
     private string? _verificationId;
-    private LagrangeCaptchaSolver? _captchaSolver;
     private string? _loginError;
     private DateTimeOffset _smsLoginNotBefore;
 
@@ -44,7 +43,6 @@ public partial class LagrangeAdapter
             ["verificationUrl"] = _verificationUrl,
             ["verificationPhone"] = _verificationPhone,
             ["verificationId"] = _verificationId,
-            ["localCaptchaSolver"] = _captchaSolver is not null,
             ["protocol"] = CurrentConfigValue.EffectiveProtocol,
             ["qrSupported"] = !CurrentConfigValue.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) &&
                               !CurrentConfigValue.EffectiveProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) &&
@@ -58,73 +56,32 @@ public partial class LagrangeAdapter
         _verificationUrl = null;
         _verificationPhone = null;
         _verificationId = null;
-        Interlocked.Exchange(ref _captchaSolver, null)?.Dispose();
     }
 
     private void SetVerification(Lagrange.Core.BotContext context, string status, string? url, string? phone = null)
     {
         if (!ReferenceEquals(_services.ActiveContext, context)) return;
-        Interlocked.Exchange(ref _captchaSolver, null)?.Dispose();
-        var safeUrl = Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0
+        _verificationUrl = Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0
             ? uri.AbsoluteUri : null;
-        var verificationId = Guid.NewGuid().ToString("N");
-        _verificationUrl = safeUrl;
-        if (status == "captcha")
-        {
-            var (normalizedUrl, captchaParams) = NormalizeCaptchaChallenge(safeUrl, context.BotUin);
-            _verificationUrl = normalizedUrl;
-            if (captchaParams is not null)
-            {
-                try
-                {
-                    var solver = new LagrangeCaptchaSolver(captchaParams, (ticket, randstr, ct) =>
-                        SubmitCaptchaFromLocalSolverAsync(verificationId, ticket, randstr, ct));
-                    _captchaSolver = solver;
-                    _verificationUrl = solver.Url;
-                }
-                catch
-                {
-                    // Fall back to direct URL if loopback socket binding is unavailable.
-                }
-            }
-        }
+        if (status == "captcha" && context.Config.Protocol is Lagrange.Core.Common.Protocols.AndroidPhone or Lagrange.Core.Common.Protocols.AndroidPad or Lagrange.Core.Common.Protocols.IPad or Lagrange.Core.Common.Protocols.Harmony)
+            _verificationUrl = AndroidCaptchaHelperUrl(_verificationUrl, context.BotUin);
         _verificationPhone = phone;
-        _verificationId = verificationId;
+        _verificationId = Guid.NewGuid().ToString("N");
         _loginError = null;
         _loginStatus = status;
     }
 
-    private async Task SubmitCaptchaFromLocalSolverAsync(string verificationId, string ticket, string randstr, CancellationToken token)
-    {
-        var args = new JsonObject
-        {
-            ["verificationId"] = verificationId,
-            ["ticket"] = ticket,
-            ["randstr"] = randstr
-        };
-        await HandleLoginPageAsync("captcha", args, token);
-    }
-
-    // Extract Tencent Captcha parameters so LagrangeAdapter hosts its own local
-    // loopback solver page without coupling Shirobot.Dashboard or public helper sites.
-    private static (string? Url, JsonObject? Captcha) NormalizeCaptchaChallenge(string? url, long uin)
+    // Same helper/query handoff as Yogurt: the native QQ page otherwise sends
+    // its ticket to the mobile app bridge instead of displaying it in a browser.
+    private static string? AndroidCaptchaHelperUrl(string? url, long uin)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
             !uri.Host.Equals("ti.qq.com", StringComparison.OrdinalIgnoreCase) ||
-            !uri.AbsolutePath.StartsWith("/safe/tools/captcha/", StringComparison.Ordinal))
-            return (url, null);
+            !uri.AbsolutePath.StartsWith("/safe/tools/captcha/", StringComparison.Ordinal)) return url;
         var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
         if ((string.IsNullOrEmpty(query["uin"]) || query["uin"] == "0") && uin > 0)
             query["uin"] = uin.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var builder = new UriBuilder(uri) { Query = query.ToString() ?? "" };
-        var captcha = new JsonObject();
-        foreach (var key in new[] { "aid", "sid", "uin", "cap_cd", "login_appid", "fromOldPc" })
-        {
-            var value = query[key];
-            if (!string.IsNullOrEmpty(value)) captcha[key] = value;
-        }
-        var hasChallenge = captcha.ContainsKey("sid") || captcha.ContainsKey("cap_cd");
-        return (builder.Uri.AbsoluteUri, hasChallenge ? captcha : null);
+        return "https://ticket-helper.shiroka.org/?" + query;
     }
 
     private async Task<JsonNode?> HandleLoginPageAsync(string action, JsonNode? arguments, CancellationToken token)
@@ -280,10 +237,8 @@ public partial class LagrangeAdapter
             var previousUrl = _verificationUrl;
             var previousPhone = _verificationPhone;
             var previousId = _verificationId;
-            var previousSolver = _captchaSolver;
             // Clear before waking the protocol task: its next event may arrive
             // immediately and must not be overwritten by this old submission.
-            var submitted = false;
             try
             {
                 switch (action)
@@ -316,7 +271,6 @@ public partial class LagrangeAdapter
                         _verificationUrl = null;
                         _verificationPhone = null;
                         _verificationId = null;
-                        _captchaSolver = null;
                         _loginStatus = "logging_in";
                         if (!_services.Context.SubmitCaptcha(ticket, randstr))
                             throw new InvalidOperationException("滑块验证提交失败。");
@@ -330,29 +284,23 @@ public partial class LagrangeAdapter
                         _verificationUrl = null;
                         _verificationPhone = null;
                         _verificationId = null;
-                        _captchaSolver = null;
                         _loginStatus = "logging_in";
                         if (!_services.Context.SubmitSMSCode(code)) throw new InvalidOperationException("短信验证码提交失败。");
                         break;
                     }
                     default: throw new ArgumentException("未知的登录操作。");
                 }
-                submitted = true;
             }
-            finally
+            catch
             {
-                if (submitted)
-                {
-                    previousSolver?.Dispose();
-                }
-                else if (_verificationId is null && _loginStatus == "logging_in")
+                if (_verificationId is null && _loginStatus == "logging_in")
                 {
                     _verificationUrl = previousUrl;
                     _verificationPhone = previousPhone;
                     _verificationId = previousId;
-                    _captchaSolver = previousSolver;
                     _loginStatus = previousStatus;
                 }
+                throw;
             }
             return LoginPageState();
         }

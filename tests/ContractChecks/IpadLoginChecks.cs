@@ -458,15 +458,8 @@ internal static class IpadLoginChecks
         var captchaState = await Call("status");
         var id = captchaState["verificationId"]!.GetValue<string>();
         var url = new Uri(captchaState["verificationUrl"]!.GetValue<string>());
-        if (!captchaState["localCaptchaSolver"]!.GetValue<bool>() || !url.IsLoopback ||
-            !url.AbsolutePath.StartsWith("/captcha/", StringComparison.Ordinal))
-            throw new Exception("iPad captcha did not launch adapter-hosted local solver.");
-        using (var http = new HttpClient())
-        {
-            var html = await http.GetStringAsync(url);
-            if (!html.Contains("\"sid\":\"ipad-sid\"", StringComparison.Ordinal))
-                throw new Exception("iPad local captcha solver page missing sid.");
-        }
+        if (url.Host != "ticket-helper.shiroka.org" || !url.Query.Contains("sid=ipad-sid", StringComparison.Ordinal))
+            throw new Exception("iPad captcha did not route through external helper URL.");
 
         // iPad NTLogin captcha requires both ticket and randstr.
         try

@@ -288,13 +288,8 @@ internal static class HarmonyLoginChecks
         {
             var captchaState = await Call("status");
             var url = new Uri(captchaState["verificationUrl"]!.GetValue<string>());
-            if (!captchaState["localCaptchaSolver"]!.GetValue<bool>() || !url.IsLoopback ||
-                !url.AbsolutePath.StartsWith("/captcha/", StringComparison.Ordinal))
-                throw new Exception("Harmony captcha did not launch adapter-hosted local solver.");
-            using var http = new HttpClient();
-            var html = await http.GetStringAsync(url);
-            if (!html.Contains("\"sid\":\"hm-sid\"", StringComparison.Ordinal))
-                throw new Exception("Harmony local captcha solver page missing sid.");
+            if (url.Host != "ticket-helper.shiroka.org" || !url.Query.Contains("sid=hm-sid", StringComparison.Ordinal))
+                throw new Exception("Harmony captcha did not route through external helper URL.");
         }
         finally
         {

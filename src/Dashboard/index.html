@@ -37,7 +37,7 @@ function render(s){
   $('scan-hint').textContent=qrSupported?'使用手机 QQ 扫码，并在手机上确认登录。':'当前协议请使用右侧账号密码登录。';
   const newChallenge=!!s.verificationId&&challenge?.id!==s.verificationId;
   if(challenge?.id!==s.verificationId){['code','captcha-result'].forEach(id=>$(id).value='')}
-  challenge=s.verificationId?{id:s.verificationId,url:s.verificationUrl||'',localSolver:s.localCaptchaSolver===true}:null;
+  challenge=s.verificationId?{id:s.verificationId,url:s.verificationUrl||''}:null;
   $('verify').hidden=!['captcha','sms','device'].includes(s.status);
   $('captcha').hidden=s.status!=='captcha';$('sms').hidden=s.status!=='sms';
   ticketOnly=s.protocol?.startsWith('Android')===true||s.protocol==='Harmony';
@@ -47,10 +47,9 @@ function render(s){
   $('url').textContent=challenge?.url||'';
   $('copy-url').hidden=!challenge?.url;
   $('open-url').hidden=true;$('open-url').removeAttribute('href');
-  $('open-url').textContent=s.status==='captcha'&&challenge?.localSolver?'打开本地滑块验证':'打开验证链接';
   if(challenge?.url){try{const url=new URL(challenge.url);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password){$('open-url').href=url.href;$('open-url').hidden=false}}catch{}}
   if(newChallenge){$('verify').scrollIntoView?.({behavior:'smooth',block:'nearest'});$('verify').focus?.({preventScroll:true})}
-  $('verify-hint').textContent=s.status==='captcha'?(challenge?.localSolver?'复制或打开上方本地滑块验证地址（由 LagrangeAdapter 本地托管，无需公网中转页），滑块完成后将自动提交到当前 QQ 登录；也可在下方粘贴结果 JSON 手动提交。':'复制链接到浏览器完成验证，将验证结果 JSON 粘贴到下方并提交。若显示 terror_，请重新验证。'):s.status==='sms'?'输入收到的短信验证码；如短信要求访问链接验证身份，请先完成链接中的验证。':'在链接中完成设备验证后，按页面提示继续；当前登录未自动继续时重新发起登录。';
+  $('verify-hint').textContent=s.status==='captcha'?'复制链接到浏览器完成验证，将验证结果 JSON 粘贴到下方并提交。若显示 terror_，请重新验证。':s.status==='sms'?'输入收到的短信验证码；如短信要求访问链接验证身份，请先完成链接中的验证。':'在链接中完成设备验证后，按页面提示继续；当前登录未自动继续时重新发起登录。';
 }
 async function call(action,args){
   if(busy)return;busy=true;$('message').textContent='';$('status').textContent=action==='password-login'?'正在提交账号密码':action==='captcha'||action==='sms'?'正在提交验证':'正在处理';document.querySelectorAll('button').forEach(b=>b.disabled=true);

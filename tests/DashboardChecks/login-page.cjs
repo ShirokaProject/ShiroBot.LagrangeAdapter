@@ -117,17 +117,15 @@ async function run() {
   assert.ok(elements.message.textContent.includes('手动复制'));
   assert.equal(elements.uin.value, '199999998', 'Configured UIN was not prefilled');
   assert.equal(elements['captcha-solve'], undefined, 'Dashboard-coupled captcha button should not exist');
-  context.localSolverState = {
-    protocol: 'IPad', qrSupported: false, status: 'captcha', verificationId: 'local-1',
-    verificationUrl: 'http://127.0.0.1:45678/captcha/0123456789abcdef0123456789abcdef',
-    localCaptchaSolver: true
+  context.externalHelperState = {
+    protocol: 'IPad', qrSupported: false, status: 'captcha', verificationId: 'ext-1',
+    verificationUrl: 'https://ticket-helper.shiroka.org/?sid=ipad-sid&uin=199999998'
   };
-  vm.runInContext('render(localSolverState)', context);
+  vm.runInContext('render(externalHelperState)', context);
   assert.equal(elements['open-url'].hidden, false);
-  assert.equal(elements['open-url'].href, context.localSolverState.verificationUrl);
-  assert.equal(elements['open-url'].textContent, '打开本地滑块验证');
-  assert.equal(elements.url.textContent, context.localSolverState.verificationUrl);
-  assert.ok(elements['verify-hint'].textContent.includes('LagrangeAdapter'));
-  console.log('Login page JavaScript/DOM contracts passed: sandbox-compatible click/Enter dispatch and validation, Android QR capability, SMS/links, single-JSON captcha & adapter-hosted local captcha solver link, safe href and copy fallback. No browser rendering or QQ login performed.');
+  assert.equal(elements['open-url'].href, context.externalHelperState.verificationUrl);
+  assert.equal(elements.url.textContent, context.externalHelperState.verificationUrl);
+  assert.ok(elements['verify-hint'].textContent.includes('JSON'));
+  console.log('Login page JavaScript/DOM contracts passed: sandbox-compatible click/Enter dispatch and validation, Android QR capability, SMS/links, single-JSON captcha & external helper link, safe href and copy fallback. No browser rendering or QQ login performed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
