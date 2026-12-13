@@ -116,11 +116,10 @@ internal static class IpadLoginChecks
         }
         catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { }
 
-        // Unauthorized UIN when not in zig-offline request mode must be rejected.
+        // Unauthorized UIN when fixed-account mode is explicitly set must be rejected.
         var snapType = assembly.GetType("ShiroBot.LagrangeAdapter.IpadProfileSnapshot")!;
         var parse = snapType.GetMethod("ParseNativeSnapshot", BindingFlags.Static | BindingFlags.NonPublic)!;
         var restricted = (JsonObject)snapshotJson.DeepClone();
-        restricted["implementation"] = "paired-ipad";
         restricted["accountMode"] = "fixed";
         try
         {
@@ -495,8 +494,6 @@ internal static class IpadLoginChecks
     private static JsonObject CreateNativeSnapshotJson() => new()
     {
         ["platform"] = "iPad",
-        ["implementation"] = "zig-offline",
-        ["accountMode"] = "request",
         ["uin"] = "100000",
         ["version"] = "9.3.86",
         ["native"] = new JsonObject

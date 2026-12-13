@@ -69,15 +69,16 @@ internal sealed record IpadProfileSnapshot(
 
         if (uin > 0)
         {
-            var impl = root["implementation"] is JsonValue implVal && implVal.TryGetValue<string>(out var implStr) ? implStr : "";
             var accountMode = root["accountMode"] is JsonValue modeVal && modeVal.TryGetValue<string>(out var modeStr) ? modeStr : "";
-            var requestAccounts = impl == "zig-offline" && accountMode == "request";
             var rootUin = root["uin"] is JsonValue uinVal && uinVal.TryGetValue<string>(out var uinStr) ? uinStr : "";
             var allowed = sdk["allowedUins"] is JsonArray arr
-                ? arr.Select(x => x is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : "").ToHashSet(StringComparer.Ordinal)
+                ? arr.Select(x => x is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : "").Where(s => s.Length > 0).ToHashSet(StringComparer.Ordinal)
                 : [];
             var uinText = uin.ToString(CultureInfo.InvariantCulture);
-            if (!requestAccounts && !string.IsNullOrEmpty(rootUin) && rootUin != uinText && !allowed.Contains(uinText))
+            var restrictedByFixed = accountMode.Equals("fixed", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.IsNullOrEmpty(rootUin) && rootUin != "0" && rootUin != uinText;
+            var restrictedByAllowlist = allowed.Count > 0 && !allowed.Contains(uinText);
+            if (restrictedByFixed || restrictedByAllowlist)
                 throw new InvalidDataException("测试账号未加入本地 iPad 签名允许列表。");
         }
 
