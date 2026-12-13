@@ -102,7 +102,7 @@ internal static class LagrangeSecrets
 {
     internal static string Redact(string text, LagrangeAdapterConfig config)
     {
-        List<string?> secrets = [config.Password, config.SignToken, config.SignServer];
+        List<string?> secrets = [config.RuntimePassword, config.SignToken, config.SignServer];
         if (Uri.TryCreate(config.SignServer, UriKind.Absolute, out var uri))
             secrets.AddRange(uri.Segments.Select(Uri.UnescapeDataString).Select(x => x.Trim('/'))
                 .Where(x => x.StartsWith("ss_", StringComparison.Ordinal)));

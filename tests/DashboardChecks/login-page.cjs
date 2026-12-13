@@ -14,7 +14,7 @@ async function run() {
   }]));
   const requests = [];
   const state = { protocol: 'AndroidPad', qrSupported: false, status: 'sms', passwordlessSmsSupported: true, verificationId: 'first',
-    verificationUrl: 'https://example.com/verify', verificationPhone: '+86-138****0000' };
+    verificationUrl: 'https://example.com/verify', verificationPhone: '+86-138****0000', configuredUin: '199999998' };
   const context = vm.createContext({
     URL, console, setTimeout() {}, navigator: {},
     document: {
@@ -24,10 +24,13 @@ async function run() {
     },
     window: {
       addEventListener() {}, getSelection() { return { removeAllRanges() {}, addRange() {} }; },
-      ShiroBotDashboard: { ready: Promise.resolve(), async call(action, args) {
-        requests.push({ action, args });
-        return action === 'status' ? state : { protocol: 'AndroidPad', qrSupported: false, status: 'logging_in' };
-      } }
+      ShiroBotDashboard: {
+        ready: Promise.resolve(),
+        async call(action, args) {
+          requests.push({ action, args });
+          return action === 'status' ? state : { protocol: 'AndroidPad', qrSupported: false, status: 'logging_in' };
+        }
+      }
     }
   });
   vm.runInContext(script, context);
@@ -76,37 +79,32 @@ async function run() {
   state.status = 'captcha';
   vm.runInContext('render(testState)', context);
   assert.equal(elements.captcha.hidden, false);
-  assert.equal(elements.randstr.required, false);
-  assert.equal(elements.randstr.hidden, true);
-  assert.equal(elements['randstr-label'].hidden, true);
-  assert.equal(elements['captcha-result'].hidden, true);
-  elements.ticket.value = '{"ticket":"synthetic-single-ticket"}';
-  elements.ticket.oninput();
-  assert.equal(elements.ticket.value, 'synthetic-single-ticket');
-  elements.ticket.value = 'synthetic-plain-ticket';
-  elements.ticket.oninput();
-  assert.equal(elements.ticket.value, 'synthetic-plain-ticket');
-  context.pcState = {...state,protocol:'MacOs'};
-  vm.runInContext('render(pcState)', context);
-  assert.equal(elements.randstr.hidden, false);
-  assert.equal(elements.randstr.required, true);
+  assert.equal(elements.ticket, undefined, 'Separate ticket input should not exist');
+  assert.equal(elements.randstr, undefined, 'Separate randstr input should not exist');
   assert.equal(elements['captcha-result'].hidden, false);
-  vm.runInContext('render(testState)', context);
-  elements.ticket.value = 'terror_1006_synthetic';
+  elements['captcha-result'].value = '{"ticket":"terror_1006_synthetic"}';
   elements['captcha-submit'].onclick();
   await flush();
   assert.equal(requests.filter(x => x.action === 'captcha').length, 0, 'Invalid helper result was submitted');
   assert.ok(elements.message.textContent.includes('加载失败'));
+  elements['captcha-result'].value = 'not-json';
+  elements['captcha-submit'].onclick();
+  await flush();
+  assert.equal(requests.filter(x => x.action === 'captcha').length, 0, 'Non-JSON input was submitted');
+  context.pcState = {...state,protocol:'MacOs'};
+  vm.runInContext('render(pcState)', context);
+  elements['captcha-result'].value = '{"ticket":"only-ticket"}';
+  elements['captcha-submit'].onclick();
+  await flush();
+  assert.equal(requests.filter(x => x.action === 'captcha').length, 0, 'Missing randstr was submitted for MacOs');
   elements['captcha-result'].value = '{"ret":0,"ticket":"synthetic-ticket","randstr":"synthetic-rand"}';
-  elements['captcha-result'].oninput();
-  assert.equal(elements.ticket.value, 'synthetic-ticket');
-  assert.equal(elements.randstr.value, 'synthetic-rand');
   elements['captcha-submit'].onclick();
   await flush();
   const submission = requests.find(x => x.action === 'captcha');
   assert.equal(submission.args.verificationId, 'second');
   assert.equal(submission.args.ticket, 'synthetic-ticket');
-  assert.equal(elements.ticket.value, '');
+  assert.equal(submission.args.randstr, 'synthetic-rand');
+  assert.equal(elements['captcha-result'].value, '');
   assert.equal(elements.scan.disabled, true, 'Completion re-enabled unsupported Android QR');
   state.verificationId = 'third';
   state.verificationUrl = 'javascript:alert(1)';
@@ -117,6 +115,19 @@ async function run() {
   vm.runInContext('render(testState)', context);
   await elements['copy-url'].onclick();
   assert.ok(elements.message.textContent.includes('手动复制'));
-  console.log('Login page JavaScript/DOM contracts passed: sandbox-compatible click/Enter dispatch and validation, Android QR capability, SMS/links, challenge lifecycle, JSON paste, safe href and copy fallback. No browser rendering or QQ login performed.');
+  assert.equal(elements.uin.value, '199999998', 'Configured UIN was not prefilled');
+  assert.equal(elements['captcha-solve'], undefined, 'Dashboard-coupled captcha button should not exist');
+  context.localSolverState = {
+    protocol: 'IPad', qrSupported: false, status: 'captcha', verificationId: 'local-1',
+    verificationUrl: 'http://127.0.0.1:45678/captcha/0123456789abcdef0123456789abcdef',
+    localCaptchaSolver: true
+  };
+  vm.runInContext('render(localSolverState)', context);
+  assert.equal(elements['open-url'].hidden, false);
+  assert.equal(elements['open-url'].href, context.localSolverState.verificationUrl);
+  assert.equal(elements['open-url'].textContent, '打开本地滑块验证');
+  assert.equal(elements.url.textContent, context.localSolverState.verificationUrl);
+  assert.ok(elements['verify-hint'].textContent.includes('LagrangeAdapter'));
+  console.log('Login page JavaScript/DOM contracts passed: sandbox-compatible click/Enter dispatch and validation, Android QR capability, SMS/links, single-JSON captcha & adapter-hosted local captcha solver link, safe href and copy fallback. No browser rendering or QQ login performed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

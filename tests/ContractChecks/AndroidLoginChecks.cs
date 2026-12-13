@@ -49,7 +49,7 @@ internal static class AndroidLoginChecks
             catch (InvalidDataException) { }
         }
         using (var signer = (IDisposable)Activator.CreateInstance(type,
-                   new LagrangeAdapterConfig { SignServer = "http://localhost/android/9.3.80-16750/ss_secret_path", Password = "secret-password" },
+                   new LagrangeAdapterConfig { SignServer = "http://localhost/android/9.3.80-16750/ss_secret_path", RuntimePassword = "secret-password" },
                    CancellationToken.None, new ReplyHandler("{\"msg\":\"ss_secret_path secret-password\"}", HttpStatusCode.Forbidden))!)
         {
             var provider = (AndroidBotSignProvider)signer;
@@ -137,21 +137,54 @@ internal static class AndroidLoginChecks
         await Call("captcha", new JsonObject { ["ticket"] = "synthetic-ticket", ["randstr"] = "", ["verificationId"] = state["verificationId"]!.GetValue<string>() });
         if ((await captcha.Task).Item1 != "synthetic-ticket") throw new Exception("Android captcha was not submitted.");
         bot.Keystore.Uin = 123456789;
+        var localCaptcha = new TaskCompletionSource<(string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        logicType.GetField("_captchaSource", flags)!.SetValue(logic, localCaptcha);
         set.Invoke(adapter, [bot, "captcha", "https://ti.qq.com/safe/tools/captcha/sms-verify-login?aid=16&sid=123&uin=0&cap_cd=abc%2Bdef%2A%2A", null]);
         state = await Call("status");
         var helper = new Uri(state["verificationUrl"]!.GetValue<string>());
-        var query = System.Web.HttpUtility.ParseQueryString(helper.Query);
-        if (helper.AbsolutePath != "/" || helper.Host != "ticket-helper.shiroka.org" || helper.Scheme != "https" || query["uin"] != "123456789" ||
-            query["sid"] != "123" || query["cap_cd"] != "abc+def**")
-            throw new Exception("Android captcha helper lost account or challenge parameters.");
+        if (!state["localCaptchaSolver"]!.GetValue<bool>() || !helper.IsLoopback || helper.Scheme != "http" ||
+            !helper.AbsolutePath.StartsWith("/captcha/", StringComparison.Ordinal))
+            throw new Exception("Android captcha did not launch adapter-hosted local solver.");
+        using (var http = new HttpClient())
+        {
+            var pageHtml = await http.GetStringAsync(helper);
+            const string marker = "const CFG=";
+            var start = pageHtml.IndexOf(marker, StringComparison.Ordinal);
+            var end = start >= 0 ? pageHtml.IndexOf(";\n", start, StringComparison.Ordinal) : -1;
+            var cfg = start >= 0 && end > start ? JsonNode.Parse(pageHtml[(start + marker.Length)..end])?["captcha"] as JsonObject : null;
+            if (!pageHtml.Contains("TCaptcha.js", StringComparison.Ordinal) ||
+                cfg is null ||
+                cfg["uin"]?.GetValue<string>() != "123456789" ||
+                cfg["sid"]?.GetValue<string>() != "123" ||
+                cfg["cap_cd"]?.GetValue<string>() != "abc+def**")
+                throw new Exception("Local captcha solver page lost account or challenge parameters.");
+            var notFound = await http.GetAsync(new Uri(helper, "/captcha/wrong-nonce"));
+            if (notFound.StatusCode != HttpStatusCode.NotFound)
+                throw new Exception("Local captcha solver did not reject unknown nonce.");
+        }
         try { await Call("captcha", new JsonObject { ["ticket"] = "terror_1006_synthetic", ["verificationId"] = state["verificationId"]!.GetValue<string>() }); throw new Exception("Failed helper ticket accepted."); }
         catch (ArgumentException) { }
         if ((await Call("status"))["verificationId"]!.GetValue<string>() != state["verificationId"]!.GetValue<string>())
             throw new Exception("Invalid ticket consumed the current challenge.");
+        using (var http = new HttpClient())
+        {
+            var submitResp = await http.PostAsync(
+                helper.AbsoluteUri + "/submit",
+                new StringContent("{\"ticket\":\"local-solver-ticket\",\"randstr\":\"@local\"}", System.Text.Encoding.UTF8, "application/json"));
+            var submitBody = await submitResp.Content.ReadAsStringAsync();
+            if (submitResp.StatusCode != HttpStatusCode.OK || !submitBody.Contains("\"ok\":true", StringComparison.Ordinal))
+                throw new Exception($"Local captcha solver submit failed: {submitResp.StatusCode} {submitBody}");
+        }
+        var submittedPair = await localCaptcha.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (submittedPair.Item1 != "local-solver-ticket" || submittedPair.Item2 != "@local")
+            throw new Exception("Local captcha solver did not forward ticket/randstr to BotContext.");
+        if ((await Call("status"))["localCaptchaSolver"]!.GetValue<bool>())
+            throw new Exception("Local captcha solver remained active after submission.");
         set.Invoke(adapter, [bot, "device", "javascript:alert(1)", null]);
         if ((await Call("status"))["verificationUrl"] is not null) throw new Exception("Unsafe verification URL accepted.");
         try { await Call("sms-login", new JsonObject { ["uin"] = "not-an-account" }); throw new Exception("Invalid SMS account accepted."); }
         catch (ArgumentException) { }
+        adapterType.GetMethod("ClearVerification", flags)!.Invoke(adapter, null);
         // Keep synthetic context ownership local; no socket/login task was started.
         session.GetType().GetProperty("ActiveContext")!.SetValue(session, null);
     }

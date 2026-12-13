@@ -57,8 +57,9 @@ internal static class HarmonyLoginChecks
         var effectiveProtocol = (string)typeof(LagrangeAdapterConfig)
             .GetProperty("EffectiveProtocol", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(config)!;
-        if (effectiveProtocol != nameof(Protocols.Harmony) || !config.HarmonyO3Only)
-            throw new Exception("Harmony preset did not select Harmony protocol or default O3-only mode.");
+        if (effectiveProtocol != nameof(Protocols.Harmony) ||
+            typeof(LagrangeAdapterConfig).GetProperty("HarmonyO3Only") is not null)
+            throw new Exception("Harmony preset did not select Harmony protocol or still exposed HarmonyO3Only.");
 
         var presetNode = GetPreset(assembly, "Harmony 9.2.71")
                          ?? throw new Exception("Embedded Harmony 9.2.71 preset missing.");
@@ -302,10 +303,22 @@ internal static class HarmonyLoginChecks
             throw new Exception("Harmony dashboard capability flags mismatch.");
 
         set.Invoke(adapter, [bot, "captcha", "https://ti.qq.com/safe/tools/captcha/index.html?sid=hm-sid&uin=0", null]);
-        var captchaState = await Call("status");
-        var url = captchaState["verificationUrl"]!.GetValue<string>();
-        if (!url.StartsWith("https://ticket-helper.shiroka.org/?", StringComparison.Ordinal) || !url.Contains("sid=hm-sid"))
-            throw new Exception("Harmony captcha helper handoff mismatch.");
+        try
+        {
+            var captchaState = await Call("status");
+            var url = new Uri(captchaState["verificationUrl"]!.GetValue<string>());
+            if (!captchaState["localCaptchaSolver"]!.GetValue<bool>() || !url.IsLoopback ||
+                !url.AbsolutePath.StartsWith("/captcha/", StringComparison.Ordinal))
+                throw new Exception("Harmony captcha did not launch adapter-hosted local solver.");
+            using var http = new HttpClient();
+            var html = await http.GetStringAsync(url);
+            if (!html.Contains("\"sid\":\"hm-sid\"", StringComparison.Ordinal))
+                throw new Exception("Harmony local captcha solver page missing sid.");
+        }
+        finally
+        {
+            adapterType.GetMethod("ClearVerification", flags)!.Invoke(adapter, null);
+        }
     }
 
     private sealed class HarmonySignHandler : HttpMessageHandler

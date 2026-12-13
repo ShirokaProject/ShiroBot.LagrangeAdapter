@@ -11,11 +11,11 @@
 <section class="card"><h2>账号密码登录</h2><form id="login"><label for="uin">QQ 账号</label><input id="uin" inputmode="numeric" pattern="[0-9]+" autocomplete="username" required><label for="password">QQ 密码</label><input id="password" type="password" autocomplete="current-password" maxlength="256" required><button id="password-submit" type="button">登录</button></form><p class="hint">密码仅用于本次登录，不写入配置；登录成功后保存会话凭据。短信或滑块验证会在下方显示。</p><form id="sms-login" hidden><h2>短信登录（实验）</h2><label for="sms-uin">QQ 账号</label><input id="sms-uin" inputmode="numeric" pattern="[0-9]+" autocomplete="username" required><button id="sms-login-submit" type="button">获取短信验证码</button><p class="hint">验证码发送到该 QQ 绑定的手机，无需 QQ 密码。</p></form></section></div>
 <p id="message" role="alert"></p>
 <section class="card" id="verify" tabindex="-1" hidden><h2 id="verify-title">完成登录验证</h2><p id="phone"></p><p id="url"></p><div class="verify-actions"><a id="open-url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" hidden>打开验证链接</a><button id="copy-url" type="button" hidden>复制链接</button></div><p class="hint" id="verify-hint"></p>
-<form id="captcha" hidden><label id="captcha-result-label" for="captcha-result">粘贴滑块验证结果（JSON，可选）</label><textarea id="captcha-result" autocomplete="off" maxlength="12000" spellcheck="false"></textarea><label for="ticket">Ticket</label><input id="ticket" required maxlength="8192" autocomplete="off"><label id="randstr-label" for="randstr">randstr</label><input id="randstr" maxlength="1024" autocomplete="off"><button id="captcha-submit" type="button">提交滑块验证</button></form>
+<form id="captcha" hidden><label id="captcha-result-label" for="captcha-result">滑块验证结果（JSON）</label><textarea id="captcha-result" required autocomplete="off" maxlength="12000" spellcheck="false" placeholder='{"ticket":"...","randstr":"..."}'></textarea><button id="captcha-submit" type="button">提交滑块验证</button></form>
 <form id="sms" hidden><label for="code">短信验证码</label><input id="code" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="one-time-code" required><button id="sms-submit" type="button">提交验证码</button></form></section>
 </main><script>
 const $=id=>document.getElementById(id);
-let busy=false,stopped=false,lastImage='',challenge=null,qrSupported=true;
+let busy=false,stopped=false,lastImage='',challenge=null,qrSupported=true,ticketOnly=false,uinPrefilled=false;
 const labels={ready:'待登录',waiting_scan:'等待扫码',waiting_confirm:'等待手机确认',logging_in:'正在登录',online:'已登录',expired:'二维码已过期',failed:'登录失败',captcha:'需要滑块验证',sms:'需要短信验证',device:'需要设备验证',offline:'已离线'};
 function render(s){
   $('message').textContent=s.error||(Array.isArray(s.checks)?s.checks.map(c=>`${c.operation}: ${c.ok?'正常':c.error}`).join('；'):'');
@@ -23,6 +23,11 @@ function render(s){
   $('status').textContent=labels[s.status]||'待登录';
   $('account').textContent=s.online?`${s.name||'QQ'} · ${s.uin}`:`${s.protocol||'QQ'} · 选择登录方式`;
   qrSupported=s.qrSupported!==false;
+  if(!uinPrefilled&&typeof s.configuredUin==='string'&&/^\d+$/.test(s.configuredUin)){
+    if(!$('uin').value)$('uin').value=s.configuredUin;
+    if(!$('sms-uin').value)$('sms-uin').value=s.configuredUin;
+    uinPrefilled=true;
+  }
   $('sms-login').hidden=!s.passwordlessSmsSupported;
   const show=!!s.qr&&!s.online&&s.status!=='expired';
   $('qr').hidden=!show;$('empty').hidden=show;
@@ -31,23 +36,21 @@ function render(s){
   $('scan').disabled=busy||!qrSupported;
   $('scan-hint').textContent=qrSupported?'使用手机 QQ 扫码，并在手机上确认登录。':'当前协议请使用右侧账号密码登录。';
   const newChallenge=!!s.verificationId&&challenge?.id!==s.verificationId;
-  if(challenge?.id!==s.verificationId){['ticket','randstr','code','captcha-result'].forEach(id=>$(id).value='')}
-  challenge=s.verificationId?{id:s.verificationId,url:s.verificationUrl||''}:null;
+  if(challenge?.id!==s.verificationId){['code','captcha-result'].forEach(id=>$(id).value='')}
+  challenge=s.verificationId?{id:s.verificationId,url:s.verificationUrl||'',localSolver:s.localCaptchaSolver===true}:null;
   $('verify').hidden=!['captcha','sms','device'].includes(s.status);
   $('captcha').hidden=s.status!=='captcha';$('sms').hidden=s.status!=='sms';
-  const ticketOnly=s.protocol?.startsWith('Android')===true||s.protocol==='Harmony';
-  $('randstr').required=!ticketOnly;
-  $('randstr').hidden=ticketOnly;$('randstr-label').hidden=ticketOnly;
-  $('captcha-result').hidden=ticketOnly;$('captcha-result-label').hidden=ticketOnly;
-  $('ticket').placeholder=ticketOnly?'粘贴 Ticket 或结果 JSON':'';
+  ticketOnly=s.protocol?.startsWith('Android')===true||s.protocol==='Harmony';
+  $('captcha-result').placeholder=ticketOnly?'{"ticket":"..."}':'{"ticket":"...","randstr":"..."}';
   $('verify-title').textContent=labels[s.status]||'完成登录验证';
   $('phone').textContent=s.verificationPhone||'';
   $('url').textContent=challenge?.url||'';
   $('copy-url').hidden=!challenge?.url;
   $('open-url').hidden=true;$('open-url').removeAttribute('href');
+  $('open-url').textContent=s.status==='captcha'&&challenge?.localSolver?'打开本地滑块验证':'打开验证链接';
   if(challenge?.url){try{const url=new URL(challenge.url);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password){$('open-url').href=url.href;$('open-url').hidden=false}}catch{}}
   if(newChallenge){$('verify').scrollIntoView?.({behavior:'smooth',block:'nearest'});$('verify').focus?.({preventScroll:true})}
-  $('verify-hint').textContent=s.status==='captcha'?'复制链接到浏览器完成验证，将辅助工具显示的 Ticket 粘贴到下方；也支持 JSON。若显示 terror_，请重新打开链接。':s.status==='sms'?'输入收到的短信验证码；如短信要求访问链接验证身份，请先完成链接中的验证。':'在链接中完成设备验证后，按页面提示继续；当前登录未自动继续时重新发起登录。';
+  $('verify-hint').textContent=s.status==='captcha'?(challenge?.localSolver?'复制或打开上方本地滑块验证地址（由 LagrangeAdapter 本地托管，无需公网中转页），滑块完成后将自动提交到当前 QQ 登录；也可在下方粘贴结果 JSON 手动提交。':'复制链接到浏览器完成验证，将验证结果 JSON 粘贴到下方并提交。若显示 terror_，请重新验证。'):s.status==='sms'?'输入收到的短信验证码；如短信要求访问链接验证身份，请先完成链接中的验证。':'在链接中完成设备验证后，按页面提示继续；当前登录未自动继续时重新发起登录。';
 }
 async function call(action,args){
   if(busy)return;busy=true;$('message').textContent='';$('status').textContent=action==='password-login'?'正在提交账号密码':action==='captcha'||action==='sms'?'正在提交验证':'正在处理';document.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -68,10 +71,22 @@ function bindForm(formId,buttonId,submit){
 }
 bindForm('login','password-submit',()=>{const password=$('password').value;$('password').value='';void call('password-login',{uin:$('uin').value.trim(),password})});
 bindForm('sms-login','sms-login-submit',()=>{void call('sms-login',{uin:$('sms-uin').value.trim()})});
-function acceptCaptchaJson(text){try{const value=JSON.parse(text),data=value?.data||value;if(typeof data?.ticket==='string')$('ticket').value=data.ticket;if(typeof data?.randstr==='string')$('randstr').value=data.randstr}catch{}}
-$('captcha-result').oninput=()=>acceptCaptchaJson($('captcha-result').value);
-$('ticket').oninput=()=>acceptCaptchaJson($('ticket').value);
-bindForm('captcha','captcha-submit',()=>{if($('ticket').value.trim().startsWith('terror_')){$('message').textContent='验证码页面加载失败，请重新打开链接。';return}void call('captcha',{ticket:$('ticket').value.trim(),randstr:$('randstr').value.trim(),verificationId:challenge?.id})});
+function parseCaptchaJson(text){
+  const raw=text.trim();
+  if(!raw)return null;
+  try{
+    const value=JSON.parse(raw),data=value?.data||value;
+    if(typeof data?.ticket==='string')return{ticket:data.ticket.trim(),randstr:typeof data?.randstr==='string'?data.randstr.trim():''};
+  }catch{}
+  return null;
+}
+bindForm('captcha','captcha-submit',()=>{
+  const parsed=parseCaptchaJson($('captcha-result').value);
+  if(!parsed||!parsed.ticket){$('message').textContent='请粘贴有效的滑块验证结果 JSON。';return}
+  if(parsed.ticket.startsWith('terror_')){$('message').textContent='验证码页面加载失败，请重新完成滑块验证。';return}
+  if(!ticketOnly&&!parsed.randstr){$('message').textContent='当前协议需要结果 JSON 中同时包含 ticket 和 randstr。';return}
+  void call('captcha',{ticket:parsed.ticket,randstr:parsed.randstr,verificationId:challenge?.id});
+});
 bindForm('sms','sms-submit',()=>{void call('sms',{code:$('code').value.trim(),verificationId:challenge?.id})});
 $('copy-url').onclick=async()=>{if(!challenge?.url)return;try{await navigator.clipboard.writeText(challenge.url)}catch{const range=document.createRange();range.selectNodeContents($('url'));const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);$('message').textContent='链接已选中，可手动复制。'}};
 async function poll(){try{await window.ShiroBotDashboard.ready;if(!busy&&!stopped)render(await window.ShiroBotDashboard.call('status'))}catch(e){$('message').textContent=e.message}finally{if(!stopped)setTimeout(poll,2000)}}

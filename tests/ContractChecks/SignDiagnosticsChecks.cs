@@ -21,12 +21,12 @@ internal static class SignDiagnosticsChecks
         {
             SignServer = "https://sign.example.test/api" + (pathToken ? "/ss_synthetic_path_token" : ""),
             SignToken = pathToken ? "" : "synthetic-bearer-token",
-            Password = "synthetic/password"
+            RuntimePassword = "synthetic/password"
         };
         HttpStatusCode? status = error == HttpRequestError.Unknown ? HttpStatusCode.ServiceUnavailable : null;
         var failure = new HttpRequestException(error, "An error occurred while sending the request.",
             new IOException($"fixture transport failure at {options.SignServer}: {options.SignToken}",
-                new AuthenticationException($"fixture root cause {options.Password} {Uri.EscapeDataString(options.Password)}")), status);
+                new AuthenticationException($"fixture root cause {options.RuntimePassword} {Uri.EscapeDataString(options.RuntimePassword)}")), status);
         using var handler = new FailureHandler(failure);
         using var client = new LagrangeSignClient(options, CancellationToken.None, handler);
         try
@@ -44,7 +44,7 @@ internal static class SignDiagnosticsChecks
 
             var diagnostic = exception.ToString();
             foreach (var secret in new[] { options.SignServer, "ss_synthetic_path_token", "synthetic-bearer-token",
-                         options.Password, Uri.EscapeDataString(options.Password) })
+                         options.RuntimePassword, Uri.EscapeDataString(options.RuntimePassword) })
                 if (diagnostic.Contains(secret, StringComparison.Ordinal))
                     throw new Exception("Signing failure diagnostics leaked credentials.");
         }

@@ -468,9 +468,16 @@ internal static class IpadLoginChecks
         set.Invoke(adapter, [bot, "captcha", "https://ti.qq.com/safe/tools/captcha/index.html?sid=ipad-sid&uin=0", null]);
         var captchaState = await Call("status");
         var id = captchaState["verificationId"]!.GetValue<string>();
-        var url = captchaState["verificationUrl"]!.GetValue<string>();
-        if (!url.StartsWith("https://ticket-helper.shiroka.org/?", StringComparison.Ordinal) || !url.Contains("sid=ipad-sid"))
-            throw new Exception("iPad captcha helper handoff mismatch.");
+        var url = new Uri(captchaState["verificationUrl"]!.GetValue<string>());
+        if (!captchaState["localCaptchaSolver"]!.GetValue<bool>() || !url.IsLoopback ||
+            !url.AbsolutePath.StartsWith("/captcha/", StringComparison.Ordinal))
+            throw new Exception("iPad captcha did not launch adapter-hosted local solver.");
+        using (var http = new HttpClient())
+        {
+            var html = await http.GetStringAsync(url);
+            if (!html.Contains("\"sid\":\"ipad-sid\"", StringComparison.Ordinal))
+                throw new Exception("iPad local captcha solver page missing sid.");
+        }
 
         // iPad NTLogin captcha requires both ticket and randstr.
         try
@@ -479,6 +486,10 @@ internal static class IpadLoginChecks
             throw new Exception("iPad captcha accepted empty randstr.");
         }
         catch (ArgumentException) { }
+        finally
+        {
+            adapterType.GetMethod("ClearVerification", flags)!.Invoke(adapter, null);
+        }
     }
 
     private static JsonObject CreateNativeSnapshotJson() => new()

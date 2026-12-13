@@ -79,7 +79,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     public Task OnConfigLoadedAsync(LagrangeAdapterConfig config, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        config.Validate();
+        config.Validate(requireSignServer: false);
         LagrangeStorage.EnsurePath(config, Config.ConfigPath);
         CurrentConfigValue = config;
         Config.Save(config);
@@ -125,9 +125,23 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             if (_started) throw new InvalidOperationException("适配器已经启动。");
             var config = LoadAdapterConfig(Config);
-            config.Validate();
+            config.Validate(requireSignServer: false);
             CurrentConfigValue = config;
             Config.Save(config);
+            var needsSignServer = string.IsNullOrWhiteSpace(config.SignServer) &&
+                (config.FetchAppInfo ||
+                 (Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var pendingProtocol) &&
+                  pendingProtocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony));
+            if (needsSignServer && !config.AutoLogin)
+            {
+                _started = true;
+                Lifetime.Defer(() => new ValueTask(StopAsync()));
+                _loginStatus = "ready";
+                _loginError = $"{config.EffectiveProtocol} 协议需要填写与 AppInfo 对应的签名服务地址。";
+                Logger.Warning($"Lagrange 实例尚未填写签名服务地址（协议: {config.EffectiveProtocol}），请在「签名服务」填写后再登录。");
+                return;
+            }
+            config.Validate();
             await InitializeConnectionAsync(config, false);
             _started = true;
             Lifetime.Defer(() => new ValueTask(StopAsync()));
@@ -168,25 +182,27 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         if (!Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var protocol))
             throw new ArgumentException($"未知 Lagrange 协议: {config.EffectiveProtocol}");
         _loginCancellation = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Stopping);
-        var appInfo = LagrangeAppInfoPresets.Get(config.AppInfoPreset);
-        if (appInfo is null)
+        JsonObject? appInfo;
+        if (config.FetchAppInfo)
         {
-            appInfo = string.IsNullOrWhiteSpace(config.AppInfo)
-                ? null
-                : JsonNode.Parse(config.AppInfo) as JsonObject ?? throw new InvalidDataException("AppInfo 必须是 JSON 对象。");
-            if (!string.IsNullOrWhiteSpace(config.AppInfoPath))
+            using var client = new LagrangeSignClient(config, _loginCancellation.Token);
+            appInfo = await client.RequestAsync("appinfo");
+        }
+        else
+        {
+            appInfo = LagrangeAppInfoPresets.Get(config.AppInfoPreset);
+            if (appInfo is null)
             {
-                if (appInfo is not null) throw new ArgumentException("AppInfo 与 AppInfoPath 只能设置一个。");
-                appInfo = JsonNode.Parse(File.ReadAllText(ResolveConfigPath(config.AppInfoPath))) as JsonObject
-                          ?? throw new InvalidDataException("AppInfo 文件必须是 JSON 对象。");
+                appInfo = string.IsNullOrWhiteSpace(config.AppInfo)
+                    ? null
+                    : JsonNode.Parse(config.AppInfo) as JsonObject ?? throw new InvalidDataException("AppInfo 必须是 JSON 对象。");
+                if (!string.IsNullOrWhiteSpace(config.AppInfoPath))
+                {
+                    if (appInfo is not null) throw new ArgumentException("AppInfo 与 AppInfoPath 只能设置一个。");
+                    appInfo = JsonNode.Parse(File.ReadAllText(ResolveConfigPath(config.AppInfoPath))) as JsonObject
+                              ?? throw new InvalidDataException("AppInfo 文件必须是 JSON 对象。");
+                }
             }
-
-            if (config.FetchAppInfo)
-            {
-                using var client = new LagrangeSignClient(config, _loginCancellation.Token);
-                appInfo = await client.RequestAsync("appinfo");
-            }
-
         }
         if (appInfo?.Any(x => x.Key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase)) == true)
             Logger.Warning("AppInfo 中旧版 NTLoginType 字段在当前上游 V2 中没有对应项，已忽略；建议改用 V2 AppInfo 模板。");
@@ -199,7 +215,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             _signProvider = protocol switch
             {
                 Protocols.IPad => new LagrangeIpadSignProvider(config, _loginCancellation.Token, ipadProfile),
-                Protocols.Harmony => new LagrangeHarmonySignProvider(config, _loginCancellation.Token, config.HarmonyO3Only),
+                Protocols.Harmony => new LagrangeHarmonySignProvider(config, _loginCancellation.Token, o3Only: true),
                 Protocols.AndroidPhone or Protocols.AndroidPad => new LagrangeAndroidSignProvider(config, _loginCancellation.Token),
                 _ => new LagrangeSignProvider(config, _loginCancellation.Token)
             };
@@ -298,9 +314,9 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         LagrangeConnectionOptions.ValidatePlatform(context.Config.Protocol, context.AppInfo);
         _loginStatus = qr ? "waiting_scan" : "logging_in";
         Logger.Info($"Lagrange 开始登录(协议: {config.EffectiveProtocol})...");
-        var success = qr || string.IsNullOrWhiteSpace(config.Password) || config.AccountUin == 0
+        var success = qr || string.IsNullOrWhiteSpace(config.RuntimePassword) || config.AccountUin == 0
             ? await context.Login(token)
-            : await context.Login(config.AccountUin, config.Password, token);
+            : await context.Login(config.AccountUin, config.RuntimePassword, token);
         if (!success) throw new InvalidOperationException(_loginError ?? "Lagrange 登录失败，请查看协议日志。");
         await PersistSessionAsync(context, ResolveKeystorePath(config));
         _loginStatus = "online";
@@ -771,7 +787,9 @@ public sealed class LagrangeAdapterConfig
         }
     }
 
-    public void Validate()
+    public void Validate() => Validate(requireSignServer: true);
+
+    internal void Validate(bool requireSignServer)
     {
         _ = AccountUin;
         if (DeviceName.Length > 64 || DeviceName.Any(char.IsControl))
@@ -785,9 +803,9 @@ public sealed class LagrangeAdapterConfig
         if (HighwayConcurrent == 0) throw new ArgumentOutOfRangeException(nameof(HighwayConcurrent));
         if (protocol == Protocols.AndroidWatch)
             throw new ArgumentException("当前 Lagrange 内核未实现 AndroidWatch 登录，请选择 AndroidPhone 或 AndroidPad。");
-        if (protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony && string.IsNullOrWhiteSpace(SignServer))
+        if (requireSignServer && protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony && string.IsNullOrWhiteSpace(SignServer))
             throw new ArgumentException($"{protocol} 协议需要填写与 AppInfo 对应的签名服务地址。");
-        if (AppInfoPreset == "自定义" && FetchAppInfo && (string.IsNullOrWhiteSpace(SignServer) || !string.IsNullOrWhiteSpace(AppInfo) || !string.IsNullOrWhiteSpace(AppInfoPath)))
+        if (FetchAppInfo && ((requireSignServer && string.IsNullOrWhiteSpace(SignServer)) || !string.IsNullOrWhiteSpace(AppInfo) || !string.IsNullOrWhiteSpace(AppInfoPath)))
             throw new ArgumentException("FetchAppInfo 需要 SignServer，且不能同时指定 AppInfo 或 AppInfoPath。");
         if (AppInfoPreset == "自定义" && !string.IsNullOrWhiteSpace(AppInfo) && !string.IsNullOrWhiteSpace(AppInfoPath))
             throw new ArgumentException("AppInfo 与 AppInfoPath 只能设置一个。");
@@ -798,7 +816,7 @@ public sealed class LagrangeAdapterConfig
         if (!string.IsNullOrWhiteSpace(SignToken) && Uri.TryCreate(SignServer, UriKind.Absolute, out var signUri) &&
             signUri.Segments.Any(x => Uri.UnescapeDataString(x).StartsWith("ss_", StringComparison.Ordinal)))
             throw new ArgumentException("路径 Token 和 SignToken 不能同时设置。");
-        if (string.IsNullOrWhiteSpace(SignServer) &&
+        if (requireSignServer && string.IsNullOrWhiteSpace(SignServer) &&
             (!string.IsNullOrWhiteSpace(SignToken) || !string.IsNullOrWhiteSpace(SignProxyUrl)))
             throw new ArgumentException("设置签名 Token 或代理前，请先填写 SignServer。");
     }
@@ -815,8 +833,8 @@ public sealed class LagrangeAdapterConfig
         HighwayConcurrent = HighwayConcurrent
     };
 
-    /// <summary>QQ 号。配合 Password 使用密码登录;留 0 使用二维码登录。</summary>
-    [ConfigField("自动密码登录使用的 QQ 号；手动登录可在登录页面填写。", Label = "QQ 账号", Group = "login", GroupLabel = "登录", GroupOrder = 10,
+    /// <summary>默认预填的 QQ 账号；密码仅在 QQ 登录页输入，不写入配置。</summary>
+    [ConfigField("默认预填的 QQ 号与会话账号检查；密码仅在 QQ 登录页输入，不写入配置。", Label = "QQ 账号", Group = "login", GroupLabel = "登录", GroupOrder = 10,
         Order = 20, Type = "string", Placeholder = "请输入 QQ 账号")]
     public string Uin { get; set; } = "";
 
@@ -831,13 +849,8 @@ public sealed class LagrangeAdapterConfig
     [ConfigField("默认开启；Mac、Android、iPad、Harmony 协议使用现有签名地址和 Token，主动连接 SSE 并回传签名配置任务结果。无需公网端口；不支持的服务保持普通签名。", Label = "签名配置 relay", Group = "protocol", Order = 60)]
     public bool TokenRelayEnabled { get; set; } = true;
 
-    [ConfigField("默认开启；Harmony 协议仅调用 O3 /sign 并省略 Android 专用的 /energy、/get_tlv553 请求及 TLV 0x544 / 0x553。仅当签名服务实现了鸿蒙 energy/TLV553 时关闭。", Label = "Harmony 仅 O3 签名模式", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 65)]
-    public bool HarmonyO3Only { get; set; } = true;
-
-    /// <summary>密码。留空使用二维码登录(推荐,首次扫码后 keystore 自动续期)。</summary>
-    [ConfigField("仅自动密码登录需要。建议通过登录页面输入，避免把密码保存到配置。", Label = "登录密码", Group = "login", GroupLabel = "登录",
-        GroupOrder = 10, Order = 30, Type = "password")]
-    public string? Password { get; set; } = "";
+    /// <summary>仅本次登录在内存中使用的密码，不写入配置文件，也不暴露在配置页面。</summary>
+    internal string? RuntimePassword { get; set; }
 
     /// <summary>协议: Linux / Windows / MacOs / AndroidPhone / AndroidPad / AndroidWatch / IPad / Harmony。默认 Linux。</summary>
     [ConfigField("选择与签名服务和 AppInfo 对应的平台。", Label = "客户端平台", Group = "protocol", GroupLabel = "协议与 AppInfo",
