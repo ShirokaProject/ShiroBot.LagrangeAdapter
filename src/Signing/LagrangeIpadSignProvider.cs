@@ -30,10 +30,7 @@ internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDispos
         _client = new LagrangeSignClient(options, stopping, handler);
     }
 
-    public override bool IsWhiteListCommand(string cmd) => LagrangeSignProvider.IsSigningCommand(cmd) || cmd is
-        "trpc.login.ecdh.EcdhService.SsoNTLoginPasswordLogin" or
-        "GDCTrpcProxy.down" or "GDCTrpcProxy.service" or "OidbSvcTrpcTcp.0x758_1" or
-        "OidbSvcTrpcTcp.0x7c2_5" or "OidbSvcTrpcTcp.0x88d_0" or "OidbSvcTrpcTcp.0x8a1_7";
+    public override bool IsWhiteListCommand(string cmd) => LagrangeIpadSignCommands.WhiteList.Contains(cmd);
 
     private long ResolveAndVerifyIdentity(long uin)
     {
@@ -49,6 +46,7 @@ internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDispos
 
     public override async Task<SsoSecureInfo?> GetSecSign(long uin, string cmd, int seq, ReadOnlyMemory<byte> body)
     {
+        if (body.IsEmpty) return null;
         var effectiveUin = ResolveAndVerifyIdentity(uin);
         var payload = new JsonObject
         {

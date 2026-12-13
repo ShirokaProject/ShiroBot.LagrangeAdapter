@@ -150,8 +150,16 @@ internal static class IpadLoginChecks
 
         if (!provider.IsWhiteListCommand("trpc.login.ecdh.EcdhService.SsoNTLoginPasswordLogin") ||
             !provider.IsWhiteListCommand("wtlogin.login") ||
+            !provider.IsWhiteListCommand("MessageSvc.PbSendMsg") ||
+            !provider.IsWhiteListCommand("trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg") ||
+            provider.IsWhiteListCommand("trpc.group.long_msg_interface.MsgService.SsoSendLongMsg") ||
+            provider.IsWhiteListCommand("trpc.msg.msg_svc.MsgService.SsoC2CRecallMsg") ||
             provider.IsWhiteListCommand("not-a-sign-command"))
             throw new Exception("iPad command whitelist policy mismatch.");
+
+        var emptySign = await provider.GetSecSign(123456, "MessageSvc.PbSendMsg", 1000, ReadOnlyMemory<byte>.Empty);
+        if (emptySign is not null || handler.Calls != 0)
+            throw new Exception("iPad sign provider should return null without calling server on empty body.");
 
         var sign = await provider.GetSecSign(123456, "trpc.login.ecdh.EcdhService.SsoNTLoginPasswordLogin", 1001, new byte[] { 0xca, 0xfe });
         if (!sign!.SecSign!.SequenceEqual(new byte[] { 0x0a, 0x0b }) ||
