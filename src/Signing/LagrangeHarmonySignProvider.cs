@@ -30,24 +30,23 @@ internal static class HarmonyDeviceCatalog
 }
 
 /// <summary>
-/// HarmonyOS 9.2.71 O3 signing provider matching Downloads/hm server.py + PatchHarmony.java.
-/// In O3-only mode (default), energy and TLV553 return empty arrays so Lagrange.Core omits
-/// TLV 0x544 and 0x553 instead of calling unsupported 501 endpoints or sending empty placeholders.
+/// HarmonyOS 9.2.71 O3-only signing provider.
+/// Energy and TLV553 always return empty arrays so Lagrange.Core omits TLV 0x544 and 0x553.
 /// </summary>
 internal sealed class LagrangeHarmonySignProvider : AndroidBotSignProvider, IDisposable
 {
     private readonly LagrangeSignClient _client;
     private readonly LagrangeAdapterConfig _options;
-    private readonly bool _o3Only;
+    private readonly string? _expectedGuid;
 
     public LagrangeHarmonySignProvider(
         LagrangeAdapterConfig options,
         CancellationToken stopping,
-        bool o3Only = true,
+        string? expectedGuid = null,
         HttpMessageHandler? handler = null)
     {
         _options = options;
-        _o3Only = o3Only;
+        _expectedGuid = expectedGuid;
         _client = new LagrangeSignClient(options, stopping, handler);
     }
 
@@ -61,10 +60,13 @@ internal sealed class LagrangeHarmonySignProvider : AndroidBotSignProvider, IDis
         LagrangeConnectionOptions.ValidatePlatform(Context.Config.Protocol, info);
         if (string.IsNullOrWhiteSpace(info.PtVersion))
             throw new InvalidDataException("Harmony AppInfo 必须包含 PtVersion。");
+        var guid = Convert.ToHexString(Context.Keystore.Guid).ToLowerInvariant();
+        if (_expectedGuid is not null && !guid.Equals(_expectedGuid, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Harmony 会话身份与签名设备不一致。");
         return new JsonObject
         {
             ["uin"] = uin > 0 ? uin : Context.BotUin > 0 ? Context.BotUin : _options.AccountUin,
-            ["guid"] = Convert.ToHexString(Context.Keystore.Guid).ToLowerInvariant(),
+            ["guid"] = guid,
             ["version"] = info.PtVersion,
             ["qua"] = info.Qua ?? ""
         };
@@ -89,27 +91,9 @@ internal sealed class LagrangeHarmonySignProvider : AndroidBotSignProvider, IDis
         };
     }
 
-    public override async Task<byte[]> GetEnergy(long uin, string data)
-    {
-        if (_o3Only) return [];
-        var payload = Identity(uin);
-        var sdk = Context.AppInfo.SdkInfo?.SdkVersion;
-        if (string.IsNullOrWhiteSpace(sdk))
-            throw new InvalidDataException("Harmony AppInfo 缺少 SdkInfo.SdkVersion。");
-        payload["data"] = data;
-        payload["ver"] = sdk;
-        var root = await _client.RequestAsync("energy", payload);
-        return LagrangeSignClient.Hex(root["data"], "data", false);
-    }
+    public override Task<byte[]> GetEnergy(long uin, string data) => Task.FromResult<byte[]>([]);
 
-    public override async Task<byte[]> GetDebugXwid(long uin, string data)
-    {
-        if (_o3Only) return [];
-        var payload = Identity(uin);
-        payload["data"] = data;
-        var root = await _client.RequestAsync("get_tlv553", payload);
-        return LagrangeSignClient.Hex(root["data"], "data", false);
-    }
+    public override Task<byte[]> GetDebugXwid(long uin, string data) => Task.FromResult<byte[]>([]);
 
     public void Dispose() => _client.Dispose();
 }

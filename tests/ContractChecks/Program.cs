@@ -90,7 +90,7 @@ if (args is ["--export-appinfo", var output])
 foreach (var (preset, protocol, qua, appId, subId) in new[] {
     ("Mac 7.0.3-54395", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.3_54395_GW_B", 1600001602L, 537403747L),
     ("AndroidPad 9.3.80-16750", Lagrange.Core.Common.Protocols.AndroidPad, "V1_AND_SQ_9.3.80_16750_YYB_D", 16L, 537400153L),
-    ("iPad 9.3.86", Lagrange.Core.Common.Protocols.IPad, "V1_IPH_SQ_RDM_ASSEMBLY3_9.3.86", 16L, 537401682L),
+    ("iPad 9.3.86", Lagrange.Core.Common.Protocols.IPad, "V1_IPH_SQ_9.3.86_1_APP_A", 16L, 537401682L),
     ("Harmony 9.2.71", Lagrange.Core.Common.Protocols.Harmony, "", 16L, 537390531L)
 })
 {

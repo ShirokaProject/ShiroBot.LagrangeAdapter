@@ -19,12 +19,24 @@ internal static class LagrangeConnectionOptions
         TypeInfoResolver = new LagrangeJsonContext()
     };
 
+    internal static string? ExtractRemoteGuid(JsonObject? overrides)
+    {
+        if (overrides is null) return null;
+        var guidKey = overrides.Select(x => x.Key)
+            .FirstOrDefault(x => x.Equals("Guid", StringComparison.OrdinalIgnoreCase));
+        if (guidKey is null || overrides[guidKey] is null) return null;
+        if (overrides[guidKey] is not JsonValue value || !value.TryGetValue<string>(out var raw) || string.IsNullOrWhiteSpace(raw))
+            throw new InvalidDataException("AppInfo.Guid 无效。");
+        var guid = raw.Trim().ToLowerInvariant();
+        if (guid.Length != 32 || guid.Any(c => c is not ((>= '0' and <= '9') or (>= 'a' and <= 'f'))))
+            throw new InvalidDataException("AppInfo.Guid 必须是 32 位十六进制字符串。");
+        return guid;
+    }
+
     internal static BotAppInfo ResolveAppInfo(Protocols protocol, JsonObject? overrides)
     {
         if (!BotAppInfo.ProtocolToAppInfo.TryGetValue(protocol, out var defaults))
             throw new ArgumentException($"不支持的协议: {protocol}");
-        if (protocol == Protocols.IPad && IpadProfileSnapshot.IsNativeSnapshot(overrides))
-            return IpadProfileSnapshot.ParseNativeSnapshot(overrides!).ToBotAppInfo();
         var node = JsonSerializer.SerializeToNode(defaults, Json)!.AsObject();
         if (overrides is null)
             return node.Deserialize<BotAppInfo>(Json) ?? throw new InvalidDataException("AppInfo 不能为空。");
@@ -39,7 +51,8 @@ internal static class LagrangeConnectionOptions
                 };
                 if (sdkKey is not null)
                     Merge(node["SdkInfo"]!.AsObject(), new JsonObject { [sdkKey] = value?.DeepClone() });
-                else if (!key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase))
+                else if (!key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase) &&
+                         !key.Equals("Guid", StringComparison.OrdinalIgnoreCase))
                     modern[key] = value?.DeepClone();
             }
 
@@ -140,9 +153,7 @@ internal static class LagrangeConnectionOptions
                              .FirstOrDefault(x => x.Equals(key, StringComparison.OrdinalIgnoreCase))
                          ?? throw new InvalidDataException($"未知 AppInfo 字段: {key}");
             if (value is null) throw new InvalidDataException($"AppInfo.{key} 不能为空。");
-            if (actual.Equals("ReportTlvs", StringComparison.OrdinalIgnoreCase))
-                target[actual] = value.DeepClone();
-            else if (target[actual] is JsonObject child && value is JsonObject patch) Merge(child, patch);
+            if (target[actual] is JsonObject child && value is JsonObject patch) Merge(child, patch);
             else target[actual] = value.DeepClone();
         }
     }

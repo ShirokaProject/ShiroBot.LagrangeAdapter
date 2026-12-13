@@ -187,7 +187,10 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         if (config.FetchAppInfo)
         {
             using var client = new LagrangeSignClient(config, _loginCancellation.Token);
-            appInfo = await client.RequestAsync("appinfo");
+            var endpoint = protocol is Protocols.IPad or Protocols.Harmony && config.AccountUin > 0
+                ? $"appinfo?uin={config.AccountUin}"
+                : "appinfo";
+            appInfo = await client.RequestAsync(endpoint);
         }
         else
         {
@@ -207,16 +210,16 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
         if (appInfo?.Any(x => x.Key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase)) == true)
             Logger.Warning("AppInfo 中旧版 NTLoginType 字段在当前上游 V2 中没有对应项，已忽略；建议改用 V2 AppInfo 模板。");
-        IpadProfileSnapshot? ipadProfile = null;
-        if (protocol == Protocols.IPad && IpadProfileSnapshot.IsNativeSnapshot(appInfo))
-            ipadProfile = IpadProfileSnapshot.ParseNativeSnapshot(appInfo!, config.AccountUin);
-        var resolved = ipadProfile?.ToBotAppInfo() ?? LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
+        var remoteGuid = protocol is Protocols.IPad or Protocols.Harmony
+            ? LagrangeConnectionOptions.ExtractRemoteGuid(appInfo)
+            : null;
+        var resolved = LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
         LagrangeConnectionOptions.ValidatePlatform(protocol, resolved);
         if (!string.IsNullOrWhiteSpace(config.SignServer))
             _signProvider = protocol switch
             {
-                Protocols.IPad => new LagrangeIpadSignProvider(config, _loginCancellation.Token, ipadProfile),
-                Protocols.Harmony => new LagrangeHarmonySignProvider(config, _loginCancellation.Token, o3Only: true),
+                Protocols.IPad => new LagrangeIpadSignProvider(config, _loginCancellation.Token, remoteGuid),
+                Protocols.Harmony => new LagrangeHarmonySignProvider(config, _loginCancellation.Token, remoteGuid),
                 Protocols.AndroidPhone or Protocols.AndroidPad => new LagrangeAndroidSignProvider(config, _loginCancellation.Token),
                 _ => new LagrangeSignProvider(config, _loginCancellation.Token)
             };
@@ -232,38 +235,32 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             keystore.AndroidId = "";
             keystore.Qimei = "";
-            if (ipadProfile is not null)
+            if (remoteGuid is not null)
             {
-                var profileGuid = Convert.FromHexString(ipadProfile.Guid);
+                var profileGuid = Convert.FromHexString(remoteGuid);
                 if (!fresh && LagrangeConnectionOptions.HasSession(keystore) && !keystore.Guid.SequenceEqual(profileGuid))
                     throw new InvalidDataException("iPad 会话 GUID 与签名设备不一致，请保留备份后重新登录或切换会话。");
                 keystore.Guid = profileGuid;
             }
             var configuredName = string.IsNullOrWhiteSpace(config.DeviceName) ? null : config.DeviceName.Trim();
-            if (ipadProfile is not null)
-            {
-                if (configuredName is not null)
-                {
-                    if (!ipadProfile.IsDeviceNameAllowed(configuredName))
-                        throw new ArgumentException($"iPad 设备名与当前型号不一致，应为 \"{ipadProfile.ModelDeviceName}\" 或 \"iPad\"。");
-                    keystore.DeviceName = configuredName;
-                }
-                else if (fresh || !ipadProfile.IsDeviceNameAllowed(keystore.DeviceName))
-                {
-                    keystore.DeviceName = ipadProfile.ModelDeviceName;
-                }
-            }
-            else if (configuredName is not null)
+            if (configuredName is not null)
             {
                 keystore.DeviceName = configuredName;
             }
             else if (fresh || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
             {
-                keystore.DeviceName = IpadProfileSnapshot.DeriveDeviceName(resolved.DeviceModel);
+                keystore.DeviceName = IpadDeviceCatalog.DeriveDeviceName(resolved.DeviceModel);
             }
         }
         else if (protocol == Protocols.Harmony)
         {
+            if (remoteGuid is not null)
+            {
+                var profileGuid = Convert.FromHexString(remoteGuid);
+                if (!fresh && LagrangeConnectionOptions.HasSession(keystore) && !keystore.Guid.SequenceEqual(profileGuid))
+                    throw new InvalidDataException("Harmony 会话 GUID 与签名设备不一致，请保留备份后重新登录或切换会话。");
+                keystore.Guid = profileGuid;
+            }
             var configuredName = string.IsNullOrWhiteSpace(config.DeviceName) ? null : config.DeviceName.Trim();
             if (configuredName is not null)
             {

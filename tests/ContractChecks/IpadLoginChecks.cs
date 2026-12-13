@@ -14,17 +14,17 @@ namespace ContractChecks;
 internal static class IpadLoginChecks
 {
     private const string SyntheticGuid = "00112233445566778899aabbccddeeff";
-    private const string SyntheticQua = "V1_IPH_SQ_RDM_ASSEMBLY3_9.3.86";
+    private const string SyntheticQua = "V1_IPH_SQ_9.3.86_1_APP_A";
 
     internal static async Task Run(Assembly assembly)
     {
         CheckPresetAndPlatformValidation(assembly);
-        CheckNativeSnapshotParsing(assembly);
+        CheckFlatAppInfoAndGuidExtraction(assembly);
         await CheckIpadSignProviderContract(assembly);
         await CheckCoreNtLoginAndInfoSync(assembly);
         await CheckIpadTokenRelay();
         await CheckIpadDashboardContract(assembly);
-        Console.WriteLine("iPad preset, native /appinfo snapshot, 4-field sign/energy/attach, NTLogin A1/head/cookie, InfoSync, relay and dashboard checks passed (offline).");
+        Console.WriteLine("iPad preset, flat /appinfo + Guid, 4-field sign/energy/attach, NTLogin A1/head/cookie, InfoSync, relay and dashboard checks passed (offline).");
     }
 
     private static BotAppInfo ResolveAppInfo(Assembly assembly, Protocols protocol, JsonObject? overrides)
@@ -87,55 +87,45 @@ internal static class IpadLoginChecks
         }
         catch (TargetInvocationException ex) when (ex.InnerException is ArgumentException) { }
 
-        var snapType = assembly.GetType("ShiroBot.LagrangeAdapter.IpadProfileSnapshot")!;
-        var derive = snapType.GetMethod("DeriveDeviceName", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var catalogType = assembly.GetType("ShiroBot.LagrangeAdapter.IpadDeviceCatalog")!;
+        var derive = catalogType.GetMethod("DeriveDeviceName", BindingFlags.Static | BindingFlags.NonPublic)!;
         if ((string)derive.Invoke(null, ["iPad13,16"])! != "iPad 13,16" ||
             (string)derive.Invoke(null, ["iPad16,3"])! != "iPad 16,3" ||
             (string)derive.Invoke(null, ["unknown"])! != "iPad")
             throw new Exception("iPad device name derivation rule mismatch.");
     }
 
-    private static void CheckNativeSnapshotParsing(Assembly assembly)
+    private static void CheckFlatAppInfoAndGuidExtraction(Assembly assembly)
     {
-        var snapshotJson = CreateNativeSnapshotJson();
-        var resolved = ResolveAppInfo(assembly, Protocols.IPad, snapshotJson);
+        var remoteJson = CreateRemoteAppInfoJson();
+        var optionsType = assembly.GetType("ShiroBot.LagrangeAdapter.LagrangeConnectionOptions")!;
+        var extractGuid = optionsType.GetMethod("ExtractRemoteGuid", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var guid = (string?)extractGuid.Invoke(null, [remoteJson]);
+        if (guid != SyntheticGuid)
+            throw new Exception("Flat iPad /appinfo Guid extraction mismatch.");
+
+        var resolved = ResolveAppInfo(assembly, Protocols.IPad, remoteJson);
         ValidatePlatform(assembly, Protocols.IPad, resolved);
         if (resolved.Os != "iPadOS" || resolved.PtVersion != "9.3.86" || resolved.SubAppId != 537401682 ||
-            resolved.Qua != SyntheticQua || resolved.DeviceModel != "iPad13,16" || resolved.OsVersion != "17.7" ||
-            resolved.SdkInfo.SdkVersion != "6.2.2.0803" || resolved.ReportTlvs is null ||
-            !resolved.ReportTlvs.ContainsKey("124") || !resolved.ReportTlvs.ContainsKey("128"))
-            throw new Exception("Native iPad /appinfo snapshot projection mismatch.");
+            resolved.Qua != SyntheticQua || resolved.DeviceBrand != "Apple" ||
+            resolved.DeviceModel != "iPad14,5" || resolved.OsVersion != "18.3.1" ||
+            resolved.SdkInfo.SdkVersion != "6.2.2.0803")
+            throw new Exception("Flat iPad /appinfo projection mismatch.");
 
-        // Mismatched GUID inside TLV 128 must be rejected.
-        var badGuid = (JsonObject)snapshotJson.DeepClone();
-        badGuid["sdk"]!["wloginEncoded"]!["128"] = "01280004deadbeef";
+        // Invalid GUID must be rejected.
+        var badGuid = (JsonObject)remoteJson.DeepClone();
+        badGuid["Guid"] = "not-a-guid";
         try
         {
-            ResolveAppInfo(assembly, Protocols.IPad, badGuid);
-            throw new Exception("Snapshot with mismatched TLV 128 GUID was accepted.");
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { }
-
-        // Unauthorized UIN when fixed-account mode is explicitly set must be rejected.
-        var snapType = assembly.GetType("ShiroBot.LagrangeAdapter.IpadProfileSnapshot")!;
-        var parse = snapType.GetMethod("ParseNativeSnapshot", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var restricted = (JsonObject)snapshotJson.DeepClone();
-        restricted["accountMode"] = "fixed";
-        try
-        {
-            parse.Invoke(null, [restricted, 999999L, "9.3.86"]);
-            throw new Exception("Unauthorized UIN was accepted by native snapshot parser.");
+            extractGuid.Invoke(null, [badGuid]);
+            throw new Exception("Invalid Guid was accepted.");
         }
         catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { }
     }
 
     private static async Task CheckIpadSignProviderContract(Assembly assembly)
     {
-        var snapType = assembly.GetType("ShiroBot.LagrangeAdapter.IpadProfileSnapshot")!;
-        var parse = snapType.GetMethod("ParseNativeSnapshot", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var profile = parse.Invoke(null, [CreateNativeSnapshotJson(), 123456L, "9.3.86"])!;
-        var toAppInfo = snapType.GetMethod("ToBotAppInfo", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var appInfo = (BotAppInfo)toAppInfo.Invoke(profile, null)!;
+        var appInfo = ResolveAppInfo(assembly, Protocols.IPad, CreateRemoteAppInfoJson());
 
         var providerType = assembly.GetType("ShiroBot.LagrangeAdapter.LagrangeIpadSignProvider")!;
         var handler = new IpadSignHandler();
@@ -149,7 +139,7 @@ internal static class IpadLoginChecks
                 Uin = "123456"
             },
             CancellationToken.None,
-            profile,
+            SyntheticGuid,
             handler)!;
         var provider = (AndroidBotSignProvider)signer;
 
@@ -187,7 +177,7 @@ internal static class IpadLoginChecks
     private static async Task CheckCoreNtLoginAndInfoSync(Assembly assembly)
     {
         var core = typeof(BotContext).Assembly;
-        var appInfo = ResolveAppInfo(assembly, Protocols.IPad, CreateNativeSnapshotJson());
+        var appInfo = ResolveAppInfo(assembly, Protocols.IPad, GetPreset(assembly, "iPad 9.3.86"));
         var keystore = BotKeystore.CreateEmpty();
         keystore.Uin = 123456789;
         keystore.Guid = Convert.FromHexString(SyntheticGuid);
@@ -439,7 +429,7 @@ internal static class IpadLoginChecks
 
     private static async Task CheckIpadDashboardContract(Assembly assembly)
     {
-        var appInfo = ResolveAppInfo(assembly, Protocols.IPad, CreateNativeSnapshotJson());
+        var appInfo = ResolveAppInfo(assembly, Protocols.IPad, GetPreset(assembly, "iPad 9.3.86"));
         using var bot = BotFactory.Create(new BotConfig { Protocol = Protocols.IPad }, appInfo);
         var adapter = new LagrangeAdapter();
         var adapterType = typeof(LagrangeAdapter);
@@ -491,35 +481,32 @@ internal static class IpadLoginChecks
         }
     }
 
-    private static JsonObject CreateNativeSnapshotJson() => new()
+    private static JsonObject CreateRemoteAppInfoJson() => new()
     {
-        ["platform"] = "iPad",
-        ["uin"] = "100000",
-        ["version"] = "9.3.86",
-        ["native"] = new JsonObject
+        ["Os"] = "iPadOS",
+        ["Kernel"] = "iPadOS",
+        ["VendorOs"] = "iPadOS",
+        ["Qua"] = SyntheticQua,
+        ["CurrentVersion"] = "9.3.86",
+        ["PtVersion"] = "9.3.86",
+        ["SsoVersion"] = 22,
+        ["PackageName"] = "com.tencent.mqq",
+        ["ApkSignatureMd5"] = new JsonArray(),
+        ["SdkInfo"] = new JsonObject
         {
-            ["appid"] = "537401682",
-            ["platVer"] = "17.7"
+            ["SdkBuildTime"] = 0,
+            ["SdkVersion"] = "6.2.2.0803",
+            ["MiscBitMap"] = 217579516,
+            ["SubSigMap"] = 0,
+            ["MainSigMap"] = 16252734
         },
-        ["sdk"] = new JsonObject
-        {
-            ["guid"] = SyntheticGuid,
-            ["qua"] = SyntheticQua,
-            ["wloginPlatform"] = new JsonObject
-            {
-                ["devType"] = "iPad13,16",
-                ["wtloginIosSdkVer"] = "6.2.2.0803",
-                ["wtloginBigVer"] = "22",
-                ["dwMyVer"] = "1",
-                ["dwMyPubNo"] = "1",
-                ["dwMyClientType"] = "1"
-            },
-            ["wloginEncoded"] = new JsonObject
-            {
-                ["124"] = "0124000401020304",
-                ["128"] = "01280010" + SyntheticGuid
-            }
-        }
+        ["AppId"] = 16,
+        ["SubAppId"] = 537401682,
+        ["AppClientVersion"] = 0,
+        ["DeviceBrand"] = "Apple",
+        ["DeviceModel"] = "iPad14,5",
+        ["OsVersion"] = "18.3.1",
+        ["Guid"] = SyntheticGuid
     };
 
     private sealed class IpadSignHandler : HttpMessageHandler

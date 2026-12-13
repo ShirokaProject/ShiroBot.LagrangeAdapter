@@ -96,14 +96,16 @@ internal static class HarmonyLoginChecks
     {
         var appInfo = ResolveAppInfo(assembly, Protocols.Harmony, GetPreset(assembly, "Harmony 9.2.71"));
 
-        // 1. O3-only mode (default): /sign works with empty Qua, empty gated sign returns null,
-        // and GetEnergy/GetDebugXwid return empty arrays with zero HTTP calls.
+        // O3-only: /sign works with empty Qua, empty gated sign returns null,
+        // Guid matches expected remote Guid, and GetEnergy/GetDebugXwid return empty arrays with zero HTTP calls.
         var o3Handler = new HarmonySignHandler();
         using (var signer = new LagrangeHarmonySignProvider(
                    new LagrangeAdapterConfig { Protocol = "Harmony", SignServer = "http://127.0.0.1:8080", Uin = "123456" },
-                   CancellationToken.None, o3Only: true, o3Handler))
+                   CancellationToken.None, SyntheticGuid, o3Handler))
         {
-            using var bot = BotFactory.Create(new BotConfig { Protocol = Protocols.Harmony, SignProvider = signer }, appInfo);
+            var keystore = BotKeystore.CreateEmpty();
+            keystore.Guid = Convert.FromHexString(SyntheticGuid);
+            using var bot = BotFactory.Create(new BotConfig { Protocol = Protocols.Harmony, SignProvider = signer }, keystore, appInfo);
             var signed = await signer.GetSecSign(123456, "wtlogin.login", 1, new byte[] { 0x41, 0x42, 0x43, 0x44 });
             if (signed is null || !signed.SecSign!.SequenceEqual(new byte[] { 0x11, 0x22 }) ||
                 signed.SecToken!.Length != 0 || signed.SecExtra!.Length != 0)
@@ -117,20 +119,14 @@ internal static class HarmonyLoginChecks
             var attach = await signer.GetDebugXwid(123456, "810_9");
             if (energy.Length != 0 || attach.Length != 0 || o3Handler.EnergyCalls != 0 || o3Handler.AttachCalls != 0)
                 throw new Exception("Harmony O3-only mode must omit /energy and /get_tlv553 calls.");
-        }
 
-        // 2. Non-O3-only mode forwards /energy and /get_tlv553 normally.
-        var fullHandler = new HarmonySignHandler();
-        using (var signer = new LagrangeHarmonySignProvider(
-                   new LagrangeAdapterConfig { Protocol = "Harmony", SignServer = "http://127.0.0.1:8080", Uin = "123456" },
-                   CancellationToken.None, o3Only: false, fullHandler))
-        {
-            using var bot = BotFactory.Create(new BotConfig { Protocol = Protocols.Harmony, SignProvider = signer }, appInfo);
-            var energy = await signer.GetEnergy(123456, "810_9");
-            var attach = await signer.GetDebugXwid(123456, "810_9");
-            if (!energy.SequenceEqual(new byte[] { 0xee }) || !attach.SequenceEqual(new byte[] { 0xaa }) ||
-                fullHandler.EnergyCalls != 1 || fullHandler.AttachCalls != 1)
-                throw new Exception("Harmony non-O3-only energy/tlv553 forwarding mismatch.");
+            keystore.Guid = new byte[16];
+            try
+            {
+                await signer.GetSecSign(123456, "wtlogin.login", 3, new byte[] { 0x41 });
+                throw new Exception("Harmony sign provider accepted mismatched GUID.");
+            }
+            catch (InvalidDataException) { }
         }
     }
 
@@ -148,7 +144,7 @@ internal static class HarmonyLoginChecks
         var handler = new HarmonySignHandler();
         using var signer = new LagrangeHarmonySignProvider(
             new LagrangeAdapterConfig { Protocol = "Harmony", SignServer = "http://127.0.0.1:8080", Uin = "123456" },
-            CancellationToken.None, o3Only: true, handler);
+            CancellationToken.None, SyntheticGuid, handler);
         using var bot = BotFactory.Create(new BotConfig { Protocol = Protocols.Harmony, SignProvider = signer }, keystore, appInfo);
 
         var wtType = core.GetType("Lagrange.Core.Internal.Packets.Login.WtLogin")!;
@@ -188,21 +184,6 @@ internal static class HarmonyLoginChecks
             ascii.Contains("alioth", StringComparison.Ordinal) ||
             ascii.Contains("Redmi", StringComparison.Ordinal))
             throw new Exception("Harmony device TLVs still contained Android/Redmi placeholders or missed Huawei metadata.");
-
-        // Non-O3-only mode with non-empty energy/attach must still emit normal TLV 0x544 and 0x553.
-        var fullHandler = new HarmonySignHandler();
-        using var fullSigner = new LagrangeHarmonySignProvider(
-            new LagrangeAdapterConfig { Protocol = "Harmony", SignServer = "http://127.0.0.1:8080", Uin = "123456" },
-            CancellationToken.None, o3Only: false, fullHandler);
-        using var fullBot = BotFactory.Create(new BotConfig { Protocol = Protocols.Harmony, SignProvider = fullSigner }, keystore, appInfo);
-        var fullWt = Activator.CreateInstance(wtType, [fullBot])!;
-        var fullPacket = await (Task<ReadOnlyMemory<byte>>)build09.Invoke(fullWt, ["test-password", null])!;
-        var fullShareKey = (byte[])shareKeyField.GetValue(fullWt)!;
-        var fullTlvs = ParseTlvMap(DecryptOicq09Payload(fullPacket.Span, fullShareKey, teaDecrypt), prefixedCommand: true);
-        if (fullHandler.EnergyCalls != 1 || fullHandler.AttachCalls != 1 ||
-            !fullTlvs.TryGetValue(0x544, out var tlv544) || !tlv544.SequenceEqual(new byte[] { 0xee }) ||
-            !fullTlvs.TryGetValue(0x553, out var tlv553) || !tlv553.SequenceEqual(new byte[] { 0xaa }))
-            throw new Exception("Harmony non-O3-only TLV 0x544/0x553 emission mismatch.");
     }
 
     private delegate byte[] TeaDecryptDelegate(ReadOnlySpan<byte> data, ReadOnlySpan<byte> key);
