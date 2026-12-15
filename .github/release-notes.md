@@ -14,6 +14,10 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.28
+
+- 修复已有旧会话在切换 iPad / Harmony 协议或更换签名服务导致 GUID 不一致时直接阻塞实例启动的问题：现自动忽略不匹配的旧会话并按当前签名设备 GUID 初始化空会话进入待登录状态（原会话文件在重新登录成功前保持不变），可直接打开登录页重新登录。
+
 ## v0.1.27
 
 - 修复 iPad 9.3.86 合并转发（`SsoSendLongMsg`）、私聊撤回、已读上报等未在 iPad SDK 白名单内的命令被错误发往签名服务导致失败的问题：`LagrangeIpadSignProvider` 切换为对齐 iPad 9.3.86 原生 574 条签名命令表，且空 body 直接返回 `null`。

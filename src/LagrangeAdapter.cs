@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.27")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.28")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.27",
+    Version = "0.1.28",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -143,10 +143,15 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 return;
             }
             config.Validate();
-            await InitializeConnectionAsync(config, false);
+            var ignoredMismatchedSession = await InitializeConnectionAsync(config, false);
             _started = true;
             Lifetime.Defer(() => new ValueTask(StopAsync()));
-            if (config.AutoLogin)
+            if (ignoredMismatchedSession)
+            {
+                _loginStatus = "ready";
+                _loginError = $"{config.EffectiveProtocol} 旧会话 GUID 与当前签名设备不一致，已准备新设备，请重新登录。";
+            }
+            else if (config.AutoLogin)
             {
                 var stopping = _loginCancellation!.Token;
                 _loginStatus = "logging_in";
@@ -176,7 +181,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
     }
 
-    private async Task InitializeConnectionAsync(LagrangeAdapterConfig config, bool fresh, BotKeystore? previous = null)
+    private async Task<bool> InitializeConnectionAsync(LagrangeAdapterConfig config, bool fresh, BotKeystore? previous = null)
     {
         config.Validate();
         var keystorePath = ResolveKeystorePath(config);
@@ -231,6 +236,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         var keystore = fresh
             ? LagrangeConnectionOptions.CreateFreshKeystore(previous ?? saved)
             : saved ?? BotKeystore.CreateEmpty();
+        var ignoredMismatchedSession = false;
         if (protocol == Protocols.IPad)
         {
             keystore.AndroidId = "";
@@ -239,7 +245,13 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             {
                 var profileGuid = Convert.FromHexString(remoteGuid);
                 if (!fresh && LagrangeConnectionOptions.HasSession(keystore) && !keystore.Guid.SequenceEqual(profileGuid))
-                    throw new InvalidDataException("iPad 会话 GUID 与签名设备不一致，请保留备份后重新登录或切换会话。");
+                {
+                    Logger.Warning("iPad 旧会话 GUID 与当前签名设备不一致，已忽略旧会话（原会话文件在重新登录前保持不变），请在登录页面重新登录。");
+                    keystore = LagrangeConnectionOptions.CreateFreshKeystore(keystore);
+                    keystore.AndroidId = "";
+                    keystore.Qimei = "";
+                    ignoredMismatchedSession = true;
+                }
                 keystore.Guid = profileGuid;
             }
             var configuredName = string.IsNullOrWhiteSpace(config.DeviceName) ? null : config.DeviceName.Trim();
@@ -247,7 +259,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             {
                 keystore.DeviceName = configuredName;
             }
-            else if (fresh || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
+            else if (fresh || ignoredMismatchedSession || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
             {
                 keystore.DeviceName = IpadDeviceCatalog.DeriveDeviceName(resolved.DeviceModel);
             }
@@ -258,7 +270,11 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             {
                 var profileGuid = Convert.FromHexString(remoteGuid);
                 if (!fresh && LagrangeConnectionOptions.HasSession(keystore) && !keystore.Guid.SequenceEqual(profileGuid))
-                    throw new InvalidDataException("Harmony 会话 GUID 与签名设备不一致，请保留备份后重新登录或切换会话。");
+                {
+                    Logger.Warning("Harmony 旧会话 GUID 与当前签名设备不一致，已忽略旧会话（原会话文件在重新登录前保持不变），请在登录页面重新登录。");
+                    keystore = LagrangeConnectionOptions.CreateFreshKeystore(keystore);
+                    ignoredMismatchedSession = true;
+                }
                 keystore.Guid = profileGuid;
             }
             var configuredName = string.IsNullOrWhiteSpace(config.DeviceName) ? null : config.DeviceName.Trim();
@@ -266,7 +282,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             {
                 keystore.DeviceName = configuredName;
             }
-            else if (fresh || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
+            else if (fresh || ignoredMismatchedSession || string.IsNullOrWhiteSpace(keystore.DeviceName) || keystore.DeviceName.StartsWith("Shiro-", StringComparison.Ordinal))
             {
                 keystore.DeviceName = HarmonyDeviceCatalog.DeriveDeviceName(resolved.DeviceModel);
             }
@@ -308,6 +324,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
         RegisterLifecycleEvents(context, keystorePath, config);
         _eventService.Attach(_session);
+        return ignoredMismatchedSession;
     }
 
     private async Task LoginAsync(LagrangeAdapterConfig config, bool qr, CancellationToken token)
@@ -405,7 +422,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             if (config.AccountUin != 0 && config.AccountUin != saved.Uin)
                 return new PluginActionResult(false, "配置账号与保存的登录账号不一致，请切换账号或重新扫码。");
             await ClearConnectionAsync();
-            await InitializeConnectionAsync(config, false);
+            if (await InitializeConnectionAsync(config, false))
+                return new PluginActionResult(false, "保存的会话 GUID 与当前签名设备不一致，请在登录页重新登录。");
             var context = _services.Context;
             LagrangeConnectionOptions.ValidatePlatform(context.Config.Protocol, context.AppInfo);
             _loginStatus = "logging_in";
