@@ -17,6 +17,7 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 ## v0.1.28
 
 - 修复已有旧会话在切换 iPad / Harmony 协议或更换签名服务导致 GUID 不一致时直接阻塞实例启动的问题：现自动忽略不匹配的旧会话并按当前签名设备 GUID 初始化空会话进入待登录状态（原会话文件在重新登录成功前保持不变），可直接打开登录页重新登录。
+- `send_like` 按登录平台选择接口：Linux / macOS / Windows 使用 PC OIDB 路径，Android / Android Pad / Android Watch / iPad（iOS）/ Harmony 使用移动端 `VisitorSvc.ReqFavorite`，并检查业务回包，修正移动端调用 PC 接口返回 `319: rule type not match appid` 的问题。
 
 ## v0.1.27
 
