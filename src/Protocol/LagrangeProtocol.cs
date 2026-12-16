@@ -43,6 +43,22 @@ internal sealed class LagrangeProtocol
         LagrangeProfileLikes.RequireSuccess(response);
     }
 
+    internal async Task<string> FetchMobileClientKey(int appId, int subAppId, byte[] guid, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (guid is not { Length: 16 } || appId <= 0 || subAppId <= 0)
+            throw new InvalidOperationException("移动端获取 clientKey 缺少有效的 AppId、SubAppId 或设备 GUID。");
+
+        // QQ iPad 9.3.86: encoder 0x1180c403c, dispatch 0x1180c5b10, decoder 0x1180c415c.
+        // 0x102a/1 is the PC contract; mobile 0x9a2/12 returns binary key bytes in field 10.
+        var body = new ProtoWire().UInt(2, (uint)appId).Text(3, "").UInt(4, 0)
+            .Text(8, Convert.ToHexStringLower(guid)).UInt(12, (uint)subAppId);
+        var response = await Oidb(0x9a2, 12, body, token, reserved: true);
+        var key = ProtoWire.Data(response, 10);
+        if (key.Length == 0) throw new InvalidOperationException("QQ 未返回移动端 clientKey。");
+        return Convert.ToHexStringLower(key);
+    }
+
     internal static async Task<string> ResolveContactUidAsync(BotContext context, long uin, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

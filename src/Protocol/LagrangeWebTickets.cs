@@ -25,7 +25,7 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
     private (string Key, DateTimeOffset Expires) _skey;
     private readonly Dictionary<string, (string Key, DateTimeOffset Expires)> _pskeys = new(StringComparer.Ordinal);
     private readonly LagrangeMusicCookies _music = new(() => context.BotUin,
-        async token => fetchClientKey is null ? (await context.FetchClientKey().WaitAsync(token)).Key : await fetchClientKey(token), loginClient);
+        token => fetchClientKey is null ? FetchClientKeyAsync(context, token) : fetchClientKey(token), loginClient);
 
     internal static LagrangeWebTickets For(BotContext context) =>
         Sessions.GetValue(context, static bot => new LagrangeWebTickets(bot));
@@ -49,7 +49,8 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
             return $"uin=o{account}; p_uin=o{account}; p_skey={key}";
         }
 
-        var (skey, pskey) = await TryGetWebKeysAsync(domain, token);
+        // iPad obtains domain tickets natively and shares the same SKey with get_csrf_token.
+        var (skey, pskey) = IsIPad ? default : await TryGetWebKeysAsync(domain, token);
         token.ThrowIfCancellationRequested();
         pskey ??= await GetPSKeyAsync(TicketDomain(domain), token);
         skey ??= await GetSKeyAsync(token);
@@ -105,13 +106,25 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
 
     private static string TicketDomain(string domain) => domain == "cgi.connect.qq.com" ? "connect.qq.com" : domain;
 
-    // The standalone iPad research Core adds a protocol enum member which is not
-    // present in released Core. Its AppInfo provides the platform consistently.
-    private bool IsIPad => context.AppInfo.Os?.ToLowerInvariant() is "ipad" or "ipados" or "ios";
+    private bool IsIPad => context.Config.Protocol == Protocols.IPad ||
+        context.AppInfo.Os?.ToLowerInvariant() is "ipad" or "ipados" or "ios";
+
+    private static bool IsMobile(BotContext bot) =>
+        (bot.Config.Protocol & (Protocols.Android | Protocols.IPad | Protocols.Harmony)) != 0 ||
+        bot.AppInfo.Os?.ToLowerInvariant() is "ipad" or "ipados" or "ios";
+
+    private static async Task<string> FetchClientKeyAsync(BotContext bot, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!IsMobile(bot)) return (await bot.FetchClientKey().WaitAsync(token)).Key;
+
+        return await new LagrangeProtocol(bot).FetchMobileClientKey(bot.AppInfo.AppId, bot.AppInfo.SubAppId,
+            bot.Keystore.Guid, token);
+    }
 
     private async Task<Uri> CreateLoginUriAsync(Uri target, CancellationToken token)
     {
-        var clientKey = fetchClientKey is null ? (await context.FetchClientKey().WaitAsync(token)).Item1 : await fetchClientKey(token);
+        var clientKey = fetchClientKey is null ? await FetchClientKeyAsync(context, token) : await fetchClientKey(token);
         if (string.IsNullOrWhiteSpace(clientKey))
             throw new InvalidOperationException("QQ 未返回用于获取 SKey 的 clientKey。");
 
@@ -188,7 +201,7 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
         {
             if (_skey.Expires > DateTimeOffset.UtcNow) return _skey.Key;
             var saved = context.Keystore.WLoginSigs.SKey;
-            if (context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony && saved is { Length: > 0 })
+            if (IsMobile(context) && saved is { Length: > 0 })
                 return Encoding.UTF8.GetString(saved);
 
             var uri = await CreateLoginUriAsync(new Uri("https://h5.qzone.qq.com/qqnt/qzoneinpcqq/friend?refresh=0&clientuin=0&darkMode=0"), token);
