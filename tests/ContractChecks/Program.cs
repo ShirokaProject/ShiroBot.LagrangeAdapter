@@ -2,6 +2,17 @@ using System.Reflection;
 using ContractChecks;
 using ShiroBot.LagrangeAdapter;
 
+if (args is ["--mac-backend"])
+{
+    await MacBackendChecks.RunAsync();
+    return;
+}
+if (args is ["--mac-backend-live", var macConfig, var macOutput])
+{
+    await MacBackendChecks.LiveAsync(macConfig, macOutput);
+    return;
+}
+
 if (args is ["--video-media"])
 {
     await VideoMediaChecks.Run();
@@ -89,6 +100,7 @@ if (args is ["--export-appinfo", var output])
 
 foreach (var (preset, protocol, qua, appId, subId) in new[] {
     ("Mac 7.0.3-54395", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.3_54395_GW_B", 1600001602L, 537403747L),
+    ("Mac 7.0.5-55173", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.5_55173_GW_B", 1600001602L, 537404830L),
     ("AndroidPad 9.3.80-16750", Lagrange.Core.Common.Protocols.AndroidPad, "V1_AND_SQ_9.3.80_16750_YYB_D", 16L, 537400153L),
     ("iPad 9.3.86", Lagrange.Core.Common.Protocols.IPad, "V1_IPH_SQ_9.3.86_1_APP_A", 16L, 537401682L),
     ("Harmony 9.2.71", Lagrange.Core.Common.Protocols.Harmony, "", 16L, 537390531L)
@@ -106,6 +118,7 @@ foreach (var (preset, protocol, qua, appId, subId) in new[] {
 Console.WriteLine("Embedded Mac/Android preset versions, platform, AppIDs and isolation checks passed.");
 
 var assembly = typeof(LagrangeAdapter).Assembly;
+await MacBackendChecks.RunAsync();
 await ParityChecks.Run();
 await QqModelChecks.Run();
 await RawMessageChecks.RunAsync();
@@ -459,47 +472,42 @@ savedSession.WLoginSigs.A2 = [1];
 savedSession.WLoginSigs.D2 = [2];
 if (!(bool)sessionCheck.Invoke(null, [savedSession])!) throw new Exception("Saved session rejected.");
 var storage = assembly.GetType("ShiroBot.LagrangeAdapter.LagrangeStorage")!;
-var ensureStorage = storage.GetMethod("EnsurePath", BindingFlags.NonPublic | BindingFlags.Static)!;
 var rootStorage = Path.Combine(Path.GetTempPath(), "lagrange-storage-check-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(rootStorage);
 try
 {
-    var configFile = Path.Combine(rootStorage, "config.toml");
-    var firstConfig = new LagrangeAdapterConfig();
-    var secondConfig = new LagrangeAdapterConfig();
-    ensureStorage.Invoke(null, [firstConfig, configFile]);
-    ensureStorage.Invoke(null, [secondConfig, configFile]);
-    var firstPath = firstConfig.KeystorePath!;
-    var secondPath = secondConfig.KeystorePath!;
-    if (firstPath == secondPath || Path.GetDirectoryName(firstPath) == Path.GetDirectoryName(secondPath))
-        throw new Exception("Instance session or QR directories collide.");
-    ensureStorage.Invoke(null, [firstConfig, configFile]);
-    if (firstConfig.KeystorePath != firstPath) throw new Exception("Session storage changed across reload.");
-    var fullPath = Path.Combine(rootStorage, firstPath);
+    var configA = new StoredConfigContext(Path.Combine(rootStorage, "instance-a", "config.toml"));
+    var configB = new StoredConfigContext(Path.Combine(rootStorage, "instance-b", "config.toml"));
+    var resolveDataDir = storage.GetMethod("ResolveDataDir", BindingFlags.NonPublic | BindingFlags.Static)!;
+    var firstDir = (string)resolveDataDir.Invoke(null, [configA])!;
+    var secondDir = (string)resolveDataDir.Invoke(null, [configB])!;
+    if (firstDir == secondDir)
+        throw new Exception("Instance data directories collide.");
     var acquire = storage.GetMethod("Acquire", BindingFlags.NonPublic | BindingFlags.Static)!;
-    using ((IDisposable)acquire.Invoke(null, [fullPath])!)
+    using ((IDisposable)acquire.Invoke(null, [firstDir])!)
     {
         try
         {
-            using var duplicate = (IDisposable)acquire.Invoke(null, [fullPath])!;
-            throw new Exception("Duplicate session path was accepted.");
+            using var duplicate = (IDisposable)acquire.Invoke(null, [firstDir])!;
+            throw new Exception("Duplicate instance directory was accepted.");
         }
         catch (TargetInvocationException ex) when (ex.InnerException is IOException)
         {
         }
 
-        var configA = new StoredConfigContext(Path.Combine(rootStorage, "config.toml"));
-        var configB = new StoredConfigContext(configA.ConfigPath);
+        var readSession = storage.GetMethod("ReadSession", BindingFlags.NonPublic | BindingFlags.Static)!;
+        if (readSession.Invoke(null, [configA]) is not null)
+            throw new Exception("Missing session_store must return null without legacy import.");
         var saveSession = storage.GetMethod("SaveSession", BindingFlags.NonPublic | BindingFlags.Static)!;
         saveSession.Invoke(null, [configA, savedSession]);
-        var readSession = storage.GetMethod("ReadSession", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var restored = (Lagrange.Core.Common.BotKeystore)readSession.Invoke(null, [configA, firstConfig])!;
+        var restored = (Lagrange.Core.Common.BotKeystore)readSession.Invoke(null, [configA])!;
         if (restored.Uin != 123 || restored.WLoginSigs.A2[0] != 1 || configB.Values.ContainsKey("session_store"))
             throw new Exception("Inline session storage crossed instance boundaries or lost tickets.");
-        if (File.Exists(fullPath)) throw new Exception("Inline session unexpectedly created a keystore JSON file.");
+        if (File.Exists(Path.Combine(firstDir, "keystore.json")))
+            throw new Exception("Inline session unexpectedly created a keystore JSON file.");
     }
 
-    using var reopened = (IDisposable)acquire.Invoke(null, [fullPath])!;
+    using var reopened = (IDisposable)acquire.Invoke(null, [firstDir])!;
 }
 finally
 {
@@ -525,7 +533,7 @@ try
     await File.WriteAllBytesAsync(png, [1]);
     await (Task)typeof(LagrangeAdapter).GetMethod("PersistSessionAsync", BindingFlags.Instance | BindingFlags.NonPublic)
         !
-        .Invoke(cleanupAdapter, [cleanupBot, Path.Combine(qrCleanupRoot, "keystore.json")])!;
+        .Invoke(cleanupAdapter, [cleanupBot, qrCleanupRoot])!;
     if (File.Exists(png) ||
         typeof(LagrangeAdapter).GetField("_qrImage", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(
             cleanupAdapter) is not null ||

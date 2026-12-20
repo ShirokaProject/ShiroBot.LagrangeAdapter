@@ -105,7 +105,7 @@ public partial class LagrangeAdapter
             {
                 if (!_services.Context.IsOnline) throw new InvalidOperationException("请先登录。");
                 await _services.Context.RefreshSession(token);
-                await PersistSessionAsync(_services.Context, ResolveKeystorePath(CurrentConfigValue));
+                await PersistSessionAsync(_services.Context, LagrangeStorage.ResolveDataDir(Config));
                 return LoginPageState();
             }
             if (action == "check-connection")
@@ -195,7 +195,7 @@ public partial class LagrangeAdapter
                             var context = _services.Context;
                             if (!await context.LoginWithSms(config.AccountUin, timeout.Token))
                                 throw new InvalidOperationException("短信登录失败，请查看协议日志。");
-                            await PersistSessionAsync(context, ResolveKeystorePath(config));
+                            await PersistSessionAsync(context, LagrangeStorage.ResolveDataDir(Config));
                             _loginStatus = "online";
                         }
                         else

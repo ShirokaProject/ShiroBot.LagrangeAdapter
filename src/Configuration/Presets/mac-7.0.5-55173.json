@@ -1,0 +1,20 @@
+{
+  "Os": "Mac",
+  "Kernel": "Darwin",
+  "VendorOs": "macos",
+  "Qua": "V1_MAC_NQ_7.0.5_55173_GW_B",
+  "CurrentVersion": "7.0.5-55173",
+  "PtVersion": "2.0.0",
+  "SsoVersion": 5,
+  "PackageName": "com.tencent.qq",
+  "SdkInfo": {
+    "SdkBuildTime": 0,
+    "SdkVersion": "nt.wtlogin.0.0.1",
+    "MiscBitMap": 32764,
+    "SubSigMap": 0,
+    "MainSigMap": 169742560
+  },
+  "AppId": 1600001602,
+  "SubAppId": 537404830,
+  "AppClientVersion": 13172
+}

@@ -53,8 +53,7 @@ internal static class UnloadChecks
         var keystore = keystoreType.GetMethod("CreateEmpty")!.Invoke(null, null)!;
         var config = new StoredConfigContext(Path.Combine(Path.GetTempPath(), "lagrange-unload-check", "config.toml"));
         save.Invoke(null, [config, keystore]);
-        var adapterConfig = Activator.CreateInstance(assembly.GetType("ShiroBot.LagrangeAdapter.LagrangeAdapterConfig")!);
-        storage.GetMethod("ReadSession", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [config, adapterConfig]);
+        storage.GetMethod("ReadSession", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [config]);
         CheckPendingCleanup(assembly);
         return context;
     }

@@ -6,7 +6,7 @@ internal static class LagrangeAppInfoPresets
 {
     internal static string? Protocol(string preset) => preset switch
     {
-        "Mac 7.0.3-54395" => "MacOs",
+        "Mac 7.0.3-54395" or "Mac 7.0.5-55173" => "MacOs",
         "AndroidPad 9.3.80-16750" => "AndroidPad",
         "iPad 9.3.86" => "IPad",
         "Harmony 9.2.71" => "Harmony",
@@ -17,6 +17,7 @@ internal static class LagrangeAppInfoPresets
     {
         var file = preset switch {
             "Mac 7.0.3-54395" => "mac-7.0.3-54395",
+            "Mac 7.0.5-55173" => "mac-7.0.5-55173",
             "AndroidPad 9.3.80-16750" => "android-pad-9.3.80-16750",
             "iPad 9.3.86" => "ipad-9.3.86",
             "Harmony 9.2.71" => "harmony-9.2.71",

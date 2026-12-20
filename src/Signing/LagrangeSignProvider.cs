@@ -8,11 +8,16 @@ internal sealed class LagrangeSignProvider : BotSignProvider, IDisposable
 {
     private readonly LagrangeSignClient _client;
     private readonly LagrangeAdapterConfig _options;
+    private readonly string? _expectedGuid;
 
     public LagrangeSignProvider(LagrangeAdapterConfig options, CancellationToken stopping,
-        HttpMessageHandler? handler = null)
+        HttpMessageHandler? handler = null) : this(options, stopping, handler, null) { }
+
+    public LagrangeSignProvider(LagrangeAdapterConfig options, CancellationToken stopping,
+        HttpMessageHandler? handler, string? expectedGuid)
     {
         _options = options;
+        _expectedGuid = expectedGuid;
         _client = new LagrangeSignClient(options, stopping, handler);
     }
 
@@ -558,18 +563,37 @@ internal sealed class LagrangeSignProvider : BotSignProvider, IDisposable
 
     public override async Task<SsoSecureInfo?> GetSecSign(long uin, string cmd, int seq, ReadOnlyMemory<byte> body)
     {
+        var guid = Convert.ToHexString(Context.Keystore.Guid).ToLowerInvariant();
+        if (_expectedGuid is not null && !guid.Equals(_expectedGuid, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Mac 会话身份与签名设备不一致。");
+        var boundMac = _expectedGuid is not null;
+        var effectiveUin = boundMac ? (uin > 0 ? uin : Context.BotUin > 0 ? Context.BotUin : _options.AccountUin) : _options.AccountUin;
+        if (boundMac && _options.AccountUin > 0 && effectiveUin != _options.AccountUin)
+            throw new InvalidDataException("签名账号与配置账号不一致。");
         var payload = new JsonObject
         {
-            ["uin"] = _options.AccountUin,
+            ["uin"] = effectiveUin,
             ["command"] = cmd,
             ["seq"] = seq,
             ["body"] = Convert.ToHexString(body.Span).ToLowerInvariant(),
-            ["guid"] = Convert.ToHexString(Context.Keystore.Guid).ToLowerInvariant(),
+            ["guid"] = guid,
             ["qua"] = BuildQua(Context.Config.Protocol, Context.AppInfo)
         };
-        var root = await _client.RequestWithCancellationAsync("api/sign/sec-sign", payload, Context.MessageOperationCancellation);
+        JsonObject root;
+        try
+        {
+            root = await _client.RequestWithCancellationAsync("api/sign/sec-sign", payload, Context.MessageOperationCancellation);
+        }
+        catch (HttpRequestException ex) when (
+            Context.Config.Protocol == Protocols.MacOs &&
+            cmd is "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey" or "trpc.o3.ecdh_access.EcdhAccess.SsoSecureA2Establish" &&
+            ex.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable)
+        {
+            // Zero-token Mac bootstrap: allow initial unsigned O3 establish so token relay can obtain the first token.
+            return null;
+        }
         var value = root["value"] as JsonObject
-                    ?? throw new InvalidDataException("签名服务响应缺少 value 对象。");
+                    ?? throw new InvalidDataException("签名服务响应缺少签名对象。");
         return new SsoSecureInfo
         {
             SecSign = Convert.FromHexString(ReadHex("sec_sign")),

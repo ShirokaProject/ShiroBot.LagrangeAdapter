@@ -52,7 +52,8 @@ internal static class LagrangeConnectionOptions
                 if (sdkKey is not null)
                     Merge(node["SdkInfo"]!.AsObject(), new JsonObject { [sdkKey] = value?.DeepClone() });
                 else if (!key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase) &&
-                         !key.Equals("Guid", StringComparison.OrdinalIgnoreCase))
+                         !key.Equals("Guid", StringComparison.OrdinalIgnoreCase) &&
+                         !key.Equals("DeviceName", StringComparison.OrdinalIgnoreCase))
                     modern[key] = value?.DeepClone();
             }
 
@@ -134,6 +135,20 @@ internal static class LagrangeConnectionOptions
 
     internal static bool HasSession(BotKeystore keystore) =>
         keystore is { Uin: > 0, WLoginSigs: { A2.Length: > 0, D2.Length: > 0 } };
+
+    internal static void ApplyMacDevice(BotKeystore keystore, JsonObject? appInfo, string? configuredName)
+    {
+        var guid = ExtractRemoteGuid(appInfo);
+        if (guid is null) return;
+        var bytes = Convert.FromHexString(guid);
+        if (HasSession(keystore) && !keystore.Guid.SequenceEqual(bytes))
+            throw new InvalidDataException("Mac 旧会话 GUID 与签名设备不一致；请使用对应设备的会话，原会话保留。");
+        keystore.Guid = bytes;
+        var name = appInfo?.FirstOrDefault(x => x.Key.Equals("DeviceName", StringComparison.OrdinalIgnoreCase)).Value;
+        var remoteName = name is JsonValue field && field.TryGetValue<string>(out var text) ? text : null;
+        if (!string.IsNullOrWhiteSpace(configuredName)) keystore.DeviceName = configuredName.Trim();
+        else if (!string.IsNullOrWhiteSpace(remoteName)) keystore.DeviceName = remoteName;
+    }
 
     internal static BotKeystore CreateFreshKeystore(BotKeystore? previous)
     {

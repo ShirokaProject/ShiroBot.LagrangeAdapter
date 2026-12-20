@@ -72,8 +72,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
 
         var config = context.Load<LagrangeAdapterConfig>();
-        _ = LagrangeStorage.ReadSession(context, config);
-        if (LagrangeStorage.EnsurePath(config, context.ConfigPath)) context.Save(config);
+        _ = LagrangeStorage.ReadSession(context);
         return config;
     }
 
@@ -81,7 +80,6 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     {
         cancellationToken.ThrowIfCancellationRequested();
         config.Validate(requireSignServer: false);
-        LagrangeStorage.EnsurePath(config, Config.ConfigPath);
         CurrentConfigValue = config;
         Config.Save(config);
         return Task.CompletedTask;
@@ -184,7 +182,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private async Task<bool> InitializeConnectionAsync(LagrangeAdapterConfig config, bool fresh, BotKeystore? previous = null)
     {
         config.Validate();
-        var keystorePath = ResolveKeystorePath(config);
+        var dataDir = LagrangeStorage.ResolveDataDir(Config);
         if (!Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var protocol))
             throw new ArgumentException($"未知 Lagrange 协议: {config.EffectiveProtocol}");
         _loginCancellation = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Stopping);
@@ -192,7 +190,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         if (config.FetchAppInfo)
         {
             using var client = new LagrangeSignClient(config, _loginCancellation.Token);
-            var endpoint = protocol is Protocols.IPad or Protocols.Harmony && config.AccountUin > 0
+            var endpoint = protocol is Protocols.IPad or Protocols.Harmony or Protocols.MacOs && config.AccountUin > 0
                 ? $"appinfo?uin={config.AccountUin}"
                 : "appinfo";
             appInfo = await client.RequestAsync(endpoint);
@@ -215,7 +213,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
         if (appInfo?.Any(x => x.Key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase)) == true)
             Logger.Warning("AppInfo 中旧版 NTLoginType 字段在当前上游 V2 中没有对应项，已忽略；建议改用 V2 AppInfo 模板。");
-        var remoteGuid = protocol is Protocols.IPad or Protocols.Harmony
+        var remoteGuid = protocol is Protocols.IPad or Protocols.Harmony or Protocols.MacOs
             ? LagrangeConnectionOptions.ExtractRemoteGuid(appInfo)
             : null;
         var resolved = LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
@@ -226,13 +224,13 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 Protocols.IPad => new LagrangeIpadSignProvider(config, _loginCancellation.Token, remoteGuid),
                 Protocols.Harmony => new LagrangeHarmonySignProvider(config, _loginCancellation.Token, remoteGuid),
                 Protocols.AndroidPhone or Protocols.AndroidPad => new LagrangeAndroidSignProvider(config, _loginCancellation.Token),
-                _ => new LagrangeSignProvider(config, _loginCancellation.Token)
+                _ => new LagrangeSignProvider(config, _loginCancellation.Token, handler: null, expectedGuid: remoteGuid)
             };
         var botConfig = config.CreateBotConfig(protocol);
         botConfig.SignProvider = _signProvider;
-        Directory.CreateDirectory(Path.GetDirectoryName(keystorePath)!);
-        _storageLease = LagrangeStorage.Acquire(keystorePath);
-        var saved = LagrangeStorage.ReadSession(Config, config);
+        Directory.CreateDirectory(dataDir);
+        _storageLease = LagrangeStorage.Acquire(dataDir);
+        var saved = LagrangeStorage.ReadSession(Config);
         var keystore = fresh
             ? LagrangeConnectionOptions.CreateFreshKeystore(previous ?? saved)
             : saved ?? BotKeystore.CreateEmpty();
@@ -287,6 +285,10 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 keystore.DeviceName = HarmonyDeviceCatalog.DeriveDeviceName(resolved.DeviceModel);
             }
         }
+        else if (protocol == Protocols.MacOs && remoteGuid is not null)
+        {
+            LagrangeConnectionOptions.ApplyMacDevice(keystore, appInfo, config.DeviceName);
+        }
         else if (!fresh)
         {
             keystore.DeviceName = string.IsNullOrWhiteSpace(config.DeviceName)
@@ -305,7 +307,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         _user = new LagrangeUserService(_session);
         _qqFriendApi = new LagrangeQqFriendApi(_session);
         _qqGroupApi = new LagrangeQqGroupApi(_session);
-        var flash = new LagrangeFlashTransfers(context, Path.Combine(Path.GetDirectoryName(keystorePath)!, "flash-downloads"),
+        var flash = new LagrangeFlashTransfers(context, Path.Combine(dataDir, "flash-downloads"),
             _eventService.PublishAsync, _loginCancellation.Token);
         _qqFileApi = new LagrangeQqFileApi(_session, flash);
         _qqSystemApi = new LagrangeQqSystemApi(_session);
@@ -320,9 +322,9 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 async (command, body, cancellation) => {
                     var result = await context.SendPacket(new Lagrange.Core.Common.Entity.BotSsoPacket(command, body)).AsTask().WaitAsync(cancellation);
                     return (result.RetCode, result.Data.ToArray());
-                }, _loginCancellation.Token, isIpad: protocol == Protocols.IPad);
+                }, _loginCancellation.Token, isIpad: protocol == Protocols.IPad, isMac: protocol == Protocols.MacOs);
         }
-        RegisterLifecycleEvents(context, keystorePath, config);
+        RegisterLifecycleEvents(context, dataDir, config);
         _eventService.Attach(_session);
         return ignoredMismatchedSession;
     }
@@ -333,13 +335,62 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         LagrangeConnectionOptions.ValidatePlatform(context.Config.Protocol, context.AppInfo);
         _loginStatus = qr ? "waiting_scan" : "logging_in";
         Logger.Info($"Lagrange 开始登录(协议: {config.EffectiveProtocol})...");
+        if (context.Config.Protocol == Protocols.MacOs && config.TokenRelayEnabled && config.AccountUin > 0 && _tokenRelay is not null)
+        {
+            try
+            {
+                await ConnectSocketForMacBootstrapAsync(context, token);
+                var guid = Convert.ToHexString(context.Keystore.Guid).ToLowerInvariant();
+                var outcome = await context.RunMessageOperationAsync(() => _tokenRelay.BootstrapMacTokenAsync(
+                    config.AccountUin,
+                    guid,
+                    async (cmd, body, ct) =>
+                    {
+                        var origUin = context.Keystore.Uin;
+                        if (origUin == 0) context.Keystore.Uin = config.AccountUin;
+                        try
+                        {
+                            Logger.Info($"[MacBootstrap] 发送无签预登录 {cmd} ({body.Length}B)...");
+                            var res = await context.SendPacket(
+                                new Lagrange.Core.Common.Entity.BotSsoPacket(cmd, body),
+                                Lagrange.Core.Common.Entity.RequestType.D2Auth,
+                                Lagrange.Core.Common.Entity.EncryptType.EncryptEmpty).AsTask().WaitAsync(ct);
+                            return (res.RetCode, res.Data.ToArray());
+                        }
+                        finally { context.Keystore.Uin = origUin; }
+                    },
+                    token), token);
+                Logger.Info($"[MacBootstrap] 结果: {outcome}");
+                if (outcome.StartsWith("send_failed:", StringComparison.Ordinal) ||
+                    outcome.Contains("ok=False", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Mac 无签冷启动失败: {outcome}");
+            }
+            catch (InvalidOperationException) { throw; }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                Logger.Warning($"[MacBootstrap] 失败: {ex.GetType().Name}: {ex.Message}");
+                throw new InvalidOperationException($"Mac 无签冷启动异常: {ex.GetType().Name}: {ex.Message}", ex);
+            }
+        }
         var success = qr || string.IsNullOrWhiteSpace(config.RuntimePassword) || config.AccountUin == 0
             ? await context.Login(token)
             : await context.Login(config.AccountUin, config.RuntimePassword, token);
         if (!success) throw new InvalidOperationException(_loginError ?? "Lagrange 登录失败，请查看协议日志。");
-        await PersistSessionAsync(context, ResolveKeystorePath(config));
+        await PersistSessionAsync(context, LagrangeStorage.ResolveDataDir(Config));
         _loginStatus = "online";
         Logger.Success($"Lagrange 登录成功 - {context.BotInfo?.Name} ({context.BotUin})");
+    }
+
+    private static async Task ConnectSocketForMacBootstrapAsync(BotContext context, CancellationToken token)
+    {
+        var prop = typeof(BotContext).GetProperty("SocketContext",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var socket = prop?.GetValue(context) ?? throw new InvalidOperationException("Cannot access SocketContext.");
+        var connected = (bool)(socket.GetType().GetProperty("Connected")?.GetValue(socket) ?? false);
+        if (connected) return;
+        var connectTask = (Task)(socket.GetType().GetMethod("Connect")?.Invoke(socket, null)
+            ?? throw new InvalidOperationException("Cannot invoke SocketContext.Connect."));
+        await connectTask.WaitAsync(token);
     }
 
     public async Task<PluginActionResult> ExecuteActionAsync(string actionId,
@@ -416,7 +467,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             if (!_started) return new PluginActionResult(false, "请先启动适配器。");
             if (_services.ActiveContext?.IsOnline == true) return new PluginActionResult(true, "当前已经登录。");
             var config = LoadAdapterConfig(Config);
-            var saved = LagrangeStorage.ReadSession(Config, config);
+            var saved = LagrangeStorage.ReadSession(Config);
             if (saved is null || !LagrangeConnectionOptions.HasSession(saved))
                 return new PluginActionResult(false, "保存的凭据不包含有效会话，请重新扫码登录。");
             if (config.AccountUin != 0 && config.AccountUin != saved.Uin)
@@ -436,7 +487,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             {
                 var success = await context.LoginWithSession(_loginCancellation!.Token);
                 if (!success) throw new InvalidOperationException("上次登录凭据已失效，请重新扫码登录。");
-                await PersistSessionAsync(context, ResolveKeystorePath(config));
+                await PersistSessionAsync(context, LagrangeStorage.ResolveDataDir(Config));
                 _loginStatus = "online";
                 Logger.Success($"快速登录成功 - {context.BotInfo?.Name} ({context.BotUin})");
                 return true;
@@ -536,7 +587,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private string ResolveConfigPath(string path) =>
         Path.GetFullPath(path, Path.GetDirectoryName(Path.GetFullPath(Config.ConfigPath))!);
 
-    private void RegisterLifecycleEvents(BotContext context, string keystorePath, LagrangeAdapterConfig config)
+    private void RegisterLifecycleEvents(BotContext context, string dataDir, LagrangeAdapterConfig config)
     {
         context.EventInvoker.RegisterEvent<BotLoginEvent>((_, e) =>
         {
@@ -575,7 +626,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             try
             {
                 if (!ReferenceEquals(_services.ActiveContext, context) || context.IsOnline) return;
-                var pngPath = Path.Combine(Path.GetDirectoryName(keystorePath)!, "qrcode.png");
+                var pngPath = Path.Combine(dataDir, "qrcode.png");
                 await File.WriteAllBytesAsync(pngPath, e.Image);
                 _qrImage = [.. e.Image];
                 _loginError = null;
@@ -674,7 +725,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
 
         context.EventInvoker.RegisterEvent<BotOnlineEvent>(async (_, e) =>
         {
-            await PersistSessionAsync(context, keystorePath);
+            await PersistSessionAsync(context, dataDir);
             if (!ReferenceEquals(_services.ActiveContext, context)) return;
             _loginStatus = "online";
             _loginError = null;
@@ -682,7 +733,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         });
     }
 
-    private async Task PersistSessionAsync(BotContext context, string keystorePath)
+    private async Task PersistSessionAsync(BotContext context, string dataDir)
     {
         await _keystoreWrite.WaitAsync();
         try
@@ -691,7 +742,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             LagrangeStorage.SaveSession(Config, context.Keystore);
             _qrImage = null;
             ClearVerification();
-            var qrFile = Path.Combine(Path.GetDirectoryName(keystorePath)!, "qrcode.png");
+            var qrFile = Path.Combine(dataDir, "qrcode.png");
             try
             {
                 File.Delete(qrFile);
@@ -710,17 +761,6 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             _keystoreWrite.Release();
         }
     }
-
-    private string ResolveKeystorePath(LagrangeAdapterConfig config)
-    {
-        if (!string.IsNullOrWhiteSpace(config.KeystorePath))
-        {
-            return Path.GetFullPath(config.KeystorePath, Path.GetDirectoryName(Path.GetFullPath(Config.ConfigPath))!);
-        }
-
-        if (LagrangeStorage.EnsurePath(config, Config.ConfigPath)) Config.Save(config);
-        return ResolveConfigPath(config.KeystorePath!);
-    }
 }
 
 [ConfigModel]
@@ -734,7 +774,7 @@ public sealed class LagrangeAdapterConfig
     public bool AutoLogin { get; set; } = false;
 
     [ConfigField("选择内置版本会自动设置平台和 AppInfo；自定义时使用下面的平台、内联/文件或远端 AppInfo。签名服务地址仍需与版本匹配。", Label = "协议版本", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 5, Type = "select",
-        Options = ["Mac 7.0.3-54395", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "Harmony 9.2.71", "自定义"])]
+        Options = ["Mac 7.0.3-54395", "Mac 7.0.5-55173", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "Harmony 9.2.71", "自定义"])]
     public string AppInfoPreset { get; set; } = "自定义";
 
     internal string EffectiveProtocol => LagrangeAppInfoPresets.Protocol(AppInfoPreset) ?? Protocol;
@@ -895,9 +935,4 @@ public sealed class LagrangeAdapterConfig
         GroupOrder = 20, Order = 10, Type = "select",
         Options = ["Linux", "Windows", "MacOs", "AndroidPhone", "AndroidPad", "IPad", "Harmony"])]
     public string Protocol { get; set; } = "Linux";
-
-    /// <summary>keystore 保存路径,留空则保存在适配器配置目录。</summary>
-    [ConfigField("二维码临时目录的路径标识；旧版凭据文件会导入本实例的 session_store。实际登录凭据保存在当前实例配置中，不再写独立 JSON 文件。", Label = "登录凭据路径",
-        Group = "login", GroupLabel = "登录", GroupOrder = 10, Order = 40)]
-    public string? KeystorePath { get; set; } = "";
 }
