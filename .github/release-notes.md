@@ -14,6 +14,12 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.29
+
+- 修复嵌套聊天记录无法展开的问题，按文件名读取同一转发包中的子记录，保留标题和预览。
+- 收到卡片时按需读取内容，发送时将各层记录合并提交。外层卡片内最多展开三层，超出后不再读取或上传其中的媒体。
+- 支持从旧版群图片的 CustomFace 消息段读取图片地址。
+
 ## v0.1.28
 
 - 新增 Mac `7.0.5-55173` AppInfo 预设与完整签名/Token Relay 支持：统一走 `$BASE/api/sign/sec-sign`（Yogurt PC 规范）与 `$BASE/relay/{register,events,result}`，支持零 token 登录前无签冷启动 `SsoEstablishShareKey` 与在线 `SsoSecureA2Establish` 自动续期（已实测通过扫码上线并获取 48h 有效 token）。

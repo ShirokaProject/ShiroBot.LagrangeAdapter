@@ -910,7 +910,8 @@ internal sealed partial class LagrangeQqMessageApi(LagrangeSession session, Lagr
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var entity = new Lagrange.Core.Message.Entities.MultiMsgEntity(forwardId);
+        var (resourceId, depth) = LagrangeMapper.DecodeForwardReference(forwardId);
+        var entity = new Lagrange.Core.Message.Entities.MultiMsgEntity(resourceId);
         var envelope =
             Lagrange.Core.Message.BotMessage.CreateCustomGroup(0, 0, "", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), []);
         var context = session.Context;
@@ -926,7 +927,7 @@ internal sealed partial class LagrangeQqMessageApi(LagrangeSession session, Lagr
                 MessageId = x.Sequence.ToString(),
                 SenderName = x.Contact.Nickname,
                 Time = DateTimeOffset.FromUnixTimeSeconds(x.Time),
-                Segments = LagrangeMapper.ToQqSegments(x.Entities)
+                Segments = LagrangeMapper.ToForwardedSegments(x.Entities, depth)
             })
         ];
     }

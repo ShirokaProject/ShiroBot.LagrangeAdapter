@@ -37,10 +37,10 @@ internal static class ParityChecks
         WriterBoundsChecks();
         LightAppEncodingCheck();
         await ForwardCardEncodingCheckAsync();
+        await NestedForwardChecks.RunAsync();
         ProtoBufferRetentionCheck();
         await SendFailureDiagnosticsAsync();
         await ForwardMediaPreparationChecks();
-        await UnavailableForwardPushKeepsMessageAsync();
         await IncomingImageRetryChecks.RunAsync();
         // Known protobuf wire fixtures, including unknown fixed fields and malformed lengths.
         var wire = new ProtoWire().UInt(1, 150).Text(2, "A").ToArray();
@@ -228,9 +228,10 @@ internal static class ParityChecks
             throw new Exception("Profile likes must reuse a known contact UID with an empty friend list.");
     }
 
-    private static async Task UnavailableForwardPushKeepsMessageAsync()
+    internal static async Task ForwardPushDefersLookupAsync()
     {
-        using var bot = BotFactory.Create(new Lagrange.Core.Common.BotConfig { SignProvider = new OfflineSignProvider() });
+        var signer = new OfflineSignProvider();
+        using var bot = BotFactory.Create(new Lagrange.Core.Common.BotConfig { SignProvider = signer });
         var assembly = typeof(BotContext).Assembly;
         object Packet(string name) => Activator.CreateInstance(
             assembly.GetType($"Lagrange.Core.Internal.Packets.Message.{name}", throwOnError: true)!)!;
@@ -260,6 +261,12 @@ internal static class ParityChecks
         var cardElement = Packet("Elem");
         Set(cardElement, "RichMsg", card);
         elements.Add(cardElement);
+        var legacyImage = Packet("CustomFace");
+        Set(legacyImage, "OrigUrl", "/gchatpic_new/fixture");
+        Set(legacyImage, "FilePath", "fixture.png");
+        var imageElement = Packet("Elem");
+        Set(imageElement, "CustomFace", legacyImage);
+        elements.Add(imageElement);
         var body = Packet("MessageBody");
         Set(body, "RichText", richText);
         var message = Packet("CommonMessage");
@@ -267,8 +274,14 @@ internal static class ParityChecks
         Set(message, "ContentHead", header);
         Set(message, "MessageBody", body);
         var packer = Activator.CreateInstance(assembly.GetType("Lagrange.Core.Message.MessagePacker", true)!, bot)!;
-        var parsed = await (Task<BotMessage>)packer.GetType()
+        var parsing = (Task<BotMessage>)packer.GetType()
             .GetMethod("ParsePushAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(packer, [message])!;
+        var parsed = await parsing.WaitAsync(TimeSpan.FromSeconds(3));
+        if (parsed.Entities.OfType<ImageEntity>().Single() is not
+            { FileUuid: "fixture.png", FileUrl: "https://gchat.qpic.cn/gchatpic_new/fixture" })
+            throw new Exception("Legacy group image was lost beside a forward card.");
+        if (signer.ForwardLookups != 0)
+            throw new Exception("Incoming push attempted to download a forwarded history before dispatch.");
         if (parsed.Entities.OfType<MultiMsgEntity>().Single().ResId != "unavailable-forward" ||
             parsed.Entities.OfType<TextEntity>().Single().Text != "text beside unavailable media")
             throw new Exception("Media enrichment failure discarded the forwarded reference or its adjacent text.");
@@ -276,10 +289,14 @@ internal static class ParityChecks
 
     private sealed class OfflineSignProvider : Lagrange.Core.Common.BotSignProvider
     {
+        public int ForwardLookups { get; private set; }
         public override bool IsWhiteListCommand(string cmd) => true;
 
-        public override Task<Lagrange.Core.Common.SsoSecureInfo?> GetSecSign(long uin, string cmd, int seq, ReadOnlyMemory<byte> body) =>
+        public override Task<Lagrange.Core.Common.SsoSecureInfo?> GetSecSign(long uin, string cmd, int seq, ReadOnlyMemory<byte> body)
+        {
+            if (cmd.EndsWith("SsoRecvLongMsg", StringComparison.Ordinal)) ForwardLookups++;
             throw new TimeoutException("fixture signer unreachable");
+        }
     }
 
     private static async Task ForwardMediaPreparationChecks()

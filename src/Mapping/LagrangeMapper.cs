@@ -245,7 +245,7 @@ public static partial class LagrangeMapper
             FileSize = file.FileSize
         },
         MultiMsgEntity multi => new RawSegment(PlatformId, "forward",
-            new QIncomingForward(multi.ResId ?? string.Empty)),
+            ToIncomingForward(multi)),
         LightAppEntity lightApp => new RawSegment(PlatformId, "light_app",
             new QIncomingLightApp(lightApp.AppName, lightApp.Payload)),
         MarkdownEntity markdown => TryReadFlashCard(markdown.Content) is { } flash
@@ -258,6 +258,36 @@ public static partial class LagrangeMapper
 
     public static IReadOnlyList<QIncomingSegment> ToQqSegments(MessageChain chain) =>
         [.. chain.Select(ToQqSegment)];
+
+    private const int MaxNestedForwards = 3;
+    private const string ForwardLimitText = "[聊天记录已达嵌套上限]";
+
+    // Only nested SDK references carry depth. Never send the prefix to QQ.
+    internal static (string Id, int Depth) DecodeForwardReference(string reference)
+    {
+        if (reference.StartsWith("nested:", StringComparison.Ordinal))
+        {
+            var parts = reference.Split(':', 3);
+            if (parts.Length != 3 || !int.TryParse(parts[1], out var depth) ||
+                depth is < 2 or > MaxNestedForwards || string.IsNullOrWhiteSpace(parts[2]))
+                throw new ArgumentException("Invalid nested forward reference.", nameof(reference));
+            return (parts[2], depth);
+        }
+        return (reference, 1);
+    }
+
+    internal static IReadOnlyList<QIncomingSegment> ToForwardedSegments(MessageChain chain, int depth)
+    {
+        QIncomingSegment Map(IMessageEntity entity)
+        {
+            if (entity is not MultiMsgEntity card) return ToQqSegment(entity);
+            if (depth >= MaxNestedForwards) return new QIncomingText(ForwardLimitText);
+            var forward = ToIncomingForward(card);
+            return string.IsNullOrWhiteSpace(forward.ForwardId) ? forward :
+                forward with { ForwardId = $"nested:{depth + 1}:{forward.ForwardId}" };
+        }
+        return [.. chain.Select(Map)];
+    }
 
     private static QIncomingSegment ToQqSegment(IMessageEntity entity) => entity switch
     {
@@ -282,10 +312,15 @@ public static partial class LagrangeMapper
         VideoEntity video => new QIncomingVideo(video.FileUuid, video.FileUrl),
         GroupFileEntity file => new QIncomingFile(file.FileId, file.FileName, file.FileSize),
         PrivateFileEntity file => new QIncomingFile(file.FileId, file.FileName, file.FileSize) { FileHash = file.FileHash },
-        MultiMsgEntity multi => new QIncomingForward(multi.ResId ?? string.Empty),
+        MultiMsgEntity multi => ToIncomingForward(multi),
         LightAppEntity lightApp => new QIncomingLightApp(lightApp.AppName, lightApp.Payload),
         MarkdownEntity markdown => (QIncomingSegment?)TryReadFlashCard(markdown.Content) ?? new QIncomingText(markdown.Content),
         _ => new QIncomingText(string.Empty)
+    };
+
+    private static QIncomingForward ToIncomingForward(MultiMsgEntity multi) => new(multi.ResId ?? string.Empty)
+    {
+        Title = multi.Title, Summary = multi.Summary, Preview = multi.Preview ?? []
     };
 
     private static QIncomingBubbleVideo ToBubble(VideoEntity video) => new(video.FileUuid, video.FileUrl)
@@ -421,10 +456,15 @@ public static partial class LagrangeMapper
     }
 
     /// <summary>合并转发 → MultiMsgEntity(伪造消息)。</summary>
-    public static async Task<MultiMsgEntity> ToMultiMsgAsync(
+    public static Task<MultiMsgEntity> ToMultiMsgAsync(
         QOutgoingForward forward,
         Func<string, Task<BotMessage?>> resolveQuoted, Lagrange.Core.BotContext? context = null,
-        CancellationToken cancellationToken = default, List<Stream>? resources = null)
+        CancellationToken cancellationToken = default, List<Stream>? resources = null) =>
+        BuildForwardAsync(forward, resolveQuoted, context, cancellationToken, resources, 0);
+
+    private static async Task<MultiMsgEntity> BuildForwardAsync(QOutgoingForward forward,
+        Func<string, Task<BotMessage?>> resolveQuoted, Lagrange.Core.BotContext? context,
+        CancellationToken cancellationToken, List<Stream>? resources, int depth)
     {
         var remoteImages = forward.Messages.SelectMany(message => message.Segments).OfType<QOutgoingImage>()
             .Where(image => IsHttpResource(image.Uri)).ToArray();
@@ -470,6 +510,14 @@ public static partial class LagrangeMapper
                 var chain = new MessageChain();
                 foreach (var segment in message.Segments)
                 {
+                    // Stop before the child collects remote media or opens streams.
+                    if (segment is QOutgoingForward child)
+                    {
+                        if (depth >= MaxNestedForwards) chain.Add(new TextEntity(ForwardLimitText));
+                        else chain.Add(await BuildForwardAsync(child, resolveQuoted, context, cancellationToken,
+                            nodeResources, depth + 1).ConfigureAwait(false));
+                        continue;
+                    }
                     if (segment is QOutgoingImage image && IsHttpResource(image.Uri))
                     {
                         chain.Add(new ImageEntity(downloaded[imageIndex++]!, image.Summary ?? "[图片]",

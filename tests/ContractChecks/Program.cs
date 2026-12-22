@@ -31,6 +31,12 @@ if (args is ["--raw-message"])
     return;
 }
 
+if (args is ["--nested-forwards"])
+{
+    await NestedForwardChecks.RunAsync();
+    return;
+}
+
 if (args is ["--sign-diagnostics"])
 {
     await SignDiagnosticsChecks.RunAsync();
