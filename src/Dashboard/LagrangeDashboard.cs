@@ -7,6 +7,9 @@ namespace ShiroBot.LagrangeAdapter;
 
 public partial class LagrangeAdapter
 {
+    private const int MaxRecentLogs = 40;
+    private readonly Lock _recentLogsLock = new();
+    private readonly Queue<string> _recentLogs = new();
     private byte[]? _qrImage;
     private string _loginStatus = "ready";
     private string? _verificationUrl;
@@ -29,9 +32,24 @@ public partial class LagrangeAdapter
             StrictDom = true, HandleAsync = HandleLoginPageAsync
         });
 
+    private void RecordLoginLog(string level, string message)
+    {
+        var text = LagrangeSecrets.Redact(message, CurrentConfigValue);
+        if (text.Length > 500) text = text[..500] + "…";
+        var line = $"[{DateTime.Now:HH:mm:ss}] [{level}] {text}";
+        lock (_recentLogsLock)
+        {
+            _recentLogs.Enqueue(line);
+            while (_recentLogs.Count > MaxRecentLogs) _recentLogs.Dequeue();
+        }
+    }
+
     private JsonObject LoginPageState()
     {
         var context = _services.ActiveContext;
+        var logs = new JsonArray();
+        lock (_recentLogsLock)
+            foreach (var line in _recentLogs) logs.Add(line);
         return new JsonObject
         {
             ["online"] = context?.IsOnline == true,
@@ -40,6 +58,7 @@ public partial class LagrangeAdapter
             ["configuredUin"] = CurrentConfigValue.Uin,
             ["qr"] = _qrImage is { } image ? Convert.ToBase64String(image) : null,
             ["error"] = _loginError,
+            ["logs"] = logs,
             ["verificationUrl"] = _verificationUrl,
             ["verificationPhone"] = _verificationPhone,
             ["verificationId"] = _verificationId,

@@ -67,7 +67,9 @@ internal sealed class LagrangeQqFriendApi(LagrangeSession session) : IQFriendApi
         if (context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.AndroidWatch
             or Protocols.IPad or Protocols.Harmony)
         {
-            await new LagrangeProtocol(context).LikeMobile(context.BotUin, target, count, cancellationToken);
+            var friends = await context.FetchFriends().WaitAsync(cancellationToken);
+            var isFriend = friends.Any(friend => friend.Uin == target);
+            await new LagrangeProtocol(context).LikeMobile(context.BotUin, target, count, cancellationToken, isFriend);
             return;
         }
         var uid = await LagrangeProtocol.ResolveContactUidAsync(context, target, cancellationToken);

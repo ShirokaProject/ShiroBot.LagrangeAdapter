@@ -14,6 +14,14 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.30
+
+- 修复移动端（iPad / Android / Harmony）点赞陌生人失败：按好友/陌生人区分 `source`（`1`/`5`）及 `mac` 尾字节（`0x31`/`0x35`），与 `icqq` 协议保持一致。
+- 修复 `StopAsync` 和 `ClearConnectionAsync` 无限等待导致宿主重启卡死的问题，增加 5 秒超时保护。
+- 登录/快速登录后若 `BotInfo.Name` 为空，自动通过 `FetchStranger(BotUin)` 补齐自身昵称并写入会话。
+- QQ 登录页新增「最近日志」面板（保留最近 40 条脱敏协议日志），方便直接查看登录失败原因。
+- 静默忽略旧版 AppInfo 中上游 V2 不再存在的 `NTLoginType` 字段警告。
+
 ## v0.1.29
 
 - 修复嵌套聊天记录无法展开的问题，按文件名读取同一转发包中的子记录，保留标题和预览。

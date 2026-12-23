@@ -36,10 +36,10 @@ internal sealed class LagrangeProtocol
     internal Task<List<ProtoWire.Field>> Like(string uid, int count, CancellationToken token) =>
         Oidb(0x7e5, 104, new ProtoWire().Text(11, uid).UInt(12, 71).UInt(13, checked((ulong)count)), token);
 
-    internal async Task LikeMobile(long self, long target, int count, CancellationToken token)
+    internal async Task LikeMobile(long self, long target, int count, CancellationToken token, bool isFriend = true)
     {
         token.ThrowIfCancellationRequested();
-        var response = await _send("VisitorSvc.ReqFavorite", LagrangeProfileLikes.Build(self, target, count), token);
+        var response = await _send("VisitorSvc.ReqFavorite", LagrangeProfileLikes.Build(self, target, count, isFriend), token);
         LagrangeProfileLikes.RequireSuccess(response);
     }
 

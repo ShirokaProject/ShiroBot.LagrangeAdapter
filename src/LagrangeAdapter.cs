@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.29")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.30")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.29",
+    Version = "0.1.30",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -211,8 +211,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 }
             }
         }
-        if (appInfo?.Any(x => x.Key.Equals("NTLoginType", StringComparison.OrdinalIgnoreCase)) == true)
-            Logger.Warning("AppInfo 中旧版 NTLoginType 字段在当前上游 V2 中没有对应项，已忽略；建议改用 V2 AppInfo 模板。");
+        // 上游 V2 无 NTLoginType 字段，静默兼容忽略。
         var remoteGuid = protocol is Protocols.IPad or Protocols.Harmony or Protocols.MacOs
             ? LagrangeConnectionOptions.ExtractRemoteGuid(appInfo)
             : null;
@@ -335,6 +334,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         LagrangeConnectionOptions.ValidatePlatform(context.Config.Protocol, context.AppInfo);
         _loginStatus = qr ? "waiting_scan" : "logging_in";
         Logger.Info($"Lagrange 开始登录(协议: {config.EffectiveProtocol})...");
+        RecordLoginLog("INF", $"Lagrange 开始登录(协议: {config.EffectiveProtocol})...");
         if (context.Config.Protocol == Protocols.MacOs && config.TokenRelayEnabled && config.AccountUin > 0 && _tokenRelay is not null)
         {
             try
@@ -376,9 +376,26 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             ? await context.Login(token)
             : await context.Login(config.AccountUin, config.RuntimePassword, token);
         if (!success) throw new InvalidOperationException(_loginError ?? "Lagrange 登录失败，请查看协议日志。");
+        await EnsureBotInfoAsync(context, token);
         await PersistSessionAsync(context, LagrangeStorage.ResolveDataDir(Config));
         _loginStatus = "online";
         Logger.Success($"Lagrange 登录成功 - {context.BotInfo?.Name} ({context.BotUin})");
+    }
+
+    private async Task EnsureBotInfoAsync(BotContext context, CancellationToken token)
+    {
+        if (!string.IsNullOrWhiteSpace(context.BotInfo?.Name) || context.BotUin == 0) return;
+        try
+        {
+            var info = await context.FetchStranger(context.BotUin).WaitAsync(TimeSpan.FromSeconds(5), token);
+            if (!string.IsNullOrWhiteSpace(info.Nickname))
+                context.Keystore.BotInfo = new BotInfo((byte)Math.Clamp(info.Age, 0, byte.MaxValue),
+                    (byte)info.Gender, info.Nickname);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Logger.Warning($"获取当前账号昵称失败: {ex.Message}");
+        }
     }
 
     private static async Task ConnectSocketForMacBootstrapAsync(BotContext context, CancellationToken token)
@@ -487,6 +504,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             {
                 var success = await context.LoginWithSession(_loginCancellation!.Token);
                 if (!success) throw new InvalidOperationException("上次登录凭据已失效，请重新扫码登录。");
+                await EnsureBotInfoAsync(context, _loginCancellation!.Token);
                 await PersistSessionAsync(context, LagrangeStorage.ResolveDataDir(Config));
                 _loginStatus = "online";
                 Logger.Success($"快速登录成功 - {context.BotInfo?.Name} ({context.BotUin})");
@@ -508,6 +526,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
     }
 
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+
     public async Task StopAsync()
     {
         try
@@ -518,11 +538,16 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
         }
 
-        await _lifecycle.WaitAsync();
+        if (!await _lifecycle.WaitAsync(StopTimeout))
+        {
+            Logger.Warning($"等待适配器生命周期锁超时（{StopTimeout.TotalSeconds:0}s），跳过阻塞清理以便宿主继续退出。");
+            _started = false;
+            return;
+        }
         try
         {
             _started = false;
-            await ClearConnectionAsync();
+            await ClearConnectionAsync(StopTimeout);
         }
         finally
         {
@@ -530,14 +555,21 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
     }
 
-    private async Task ClearConnectionAsync()
+    private async Task ClearConnectionAsync(TimeSpan? loginWaitTimeout = null)
     {
         if (_loginCancellation is { } cancellation) await cancellation.CancelAsync();
         if (_loginTask is not null)
         {
             try
             {
-                await _loginTask;
+                if (loginWaitTimeout is { } timeout)
+                    await _loginTask.WaitAsync(timeout);
+                else
+                    await _loginTask;
+            }
+            catch (TimeoutException)
+            {
+                Logger.Warning($"等待登录任务结束超时（{loginWaitTimeout?.TotalSeconds:0}s），继续清理连接。");
             }
             catch (Exception ex)
             {
@@ -593,6 +625,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             if (!ReferenceEquals(_services.ActiveContext, context) || e.Success) return;
             _loginError = LagrangeSecrets.Redact($"登录失败 {e.State}: {e.Error?.Tag} {e.Error?.Message}", config);
+            RecordLoginLog("ERR", _loginError);
             _qrImage = null;
         });
         context.EventInvoker.RegisterEvent<BotLogEvent>((_, e) =>
@@ -605,17 +638,21 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 case LogLevel.Critical:
                 case LogLevel.Error:
                     Logger.Error(text);
+                    RecordLoginLog("ERR", text);
                     break;
                 case LogLevel.Warning:
                     Logger.Warning(text);
+                    RecordLoginLog("WRN", text);
                     break;
                 case LogLevel.Information:
                     Logger.Info(text);
+                    RecordLoginLog("INF", text);
                     break;
                 case LogLevel.Trace:
                 case LogLevel.Debug:
                 default:
                     Logger.Log(text);
+                    RecordLoginLog("DBG", text);
                     break;
             }
         });
