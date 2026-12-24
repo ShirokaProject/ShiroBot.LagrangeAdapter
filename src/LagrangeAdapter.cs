@@ -73,6 +73,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
 
         var config = context.Load<LagrangeAdapterConfig>();
         _ = LagrangeStorage.ReadSession(context);
+        _ = LagrangeStorage.ResolveDataDir(context);
         return config;
     }
 

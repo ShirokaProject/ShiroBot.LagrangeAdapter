@@ -482,15 +482,27 @@ var rootStorage = Path.Combine(Path.GetTempPath(), "lagrange-storage-check-" + G
 Directory.CreateDirectory(rootStorage);
 try
 {
-    var configA = new StoredConfigContext(Path.Combine(rootStorage, "instance-a", "config.toml"));
-    var configB = new StoredConfigContext(Path.Combine(rootStorage, "instance-b", "config.toml"));
+    var configPath = Path.Combine(rootStorage, "config.toml");
+    var configA = new StoredConfigContext(configPath) { InstanceId = "qq-a" };
+    var configB = new StoredConfigContext(configPath) { InstanceId = "qq-b" };
     var resolveDataDir = storage.GetMethod("ResolveDataDir", BindingFlags.NonPublic | BindingFlags.Static)!;
     var firstDir = (string)resolveDataDir.Invoke(null, [configA])!;
     var secondDir = (string)resolveDataDir.Invoke(null, [configB])!;
-    if (firstDir == secondDir)
-        throw new Exception("Instance data directories collide.");
+    var expectedRoot = Path.Combine(rootStorage, "data");
+    if (firstDir != Path.Combine(expectedRoot, "qq-a") || secondDir != Path.Combine(expectedRoot, "qq-b"))
+        throw new Exception("Instances sharing config.toml must resolve the data directory from their instance ID.");
+    if ((string)resolveDataDir.Invoke(null, [configA])! != firstDir)
+        throw new Exception("Instance data directory changed between resolutions.");
+    var legacyConfigA = new StoredConfigContext(configPath);
+    var legacyConfigB = new StoredConfigContext(configPath);
+    var legacyDirA = (string)resolveDataDir.Invoke(null, [legacyConfigA])!;
+    var legacyDirB = (string)resolveDataDir.Invoke(null, [legacyConfigB])!;
+    if (legacyDirA == legacyDirB || Path.GetDirectoryName(legacyDirA) != expectedRoot ||
+        !legacyConfigA.Values.ContainsKey("data_directory") || !legacyConfigB.Values.ContainsKey("data_directory"))
+        throw new Exception("Instance data directory fallback must stay isolated and persist in its config table.");
     var acquire = storage.GetMethod("Acquire", BindingFlags.NonPublic | BindingFlags.Static)!;
     using ((IDisposable)acquire.Invoke(null, [firstDir])!)
+    using ((IDisposable)acquire.Invoke(null, [secondDir])!)
     {
         try
         {
@@ -594,6 +606,7 @@ internal sealed class YogurtSignHandler(string expectedQua) : HttpMessageHandler
 internal sealed class StoredConfigContext(string path) : ShiroBot.SDK.Config.IConfigContext
 {
     public Dictionary<string, object> Values { get; } = new();
+    public string? InstanceId { get; init; }
     public string ConfigPath => path;
     public T Load<T>() where T : class, new() => Values as T ?? new T();
 

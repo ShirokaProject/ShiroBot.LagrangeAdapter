@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Lagrange.Core.Common;
 using ShiroBot.SDK.Config;
@@ -6,8 +7,40 @@ namespace ShiroBot.LagrangeAdapter;
 
 internal static class LagrangeStorage
 {
-    internal static string ResolveDataDir(IConfigContext context) =>
-        Path.GetDirectoryName(Path.GetFullPath(context.ConfigPath))!;
+    private const string DataDirectoryKey = "data_directory";
+
+    internal static string ResolveDataDir(IConfigContext context)
+    {
+        var configRoot = Path.GetDirectoryName(Path.GetFullPath(context.ConfigPath))!;
+        if (ResolveInstanceId(context) is { } instanceId)
+            return Path.GetFullPath(Path.Combine(configRoot, "data", instanceId));
+
+        var values = context.Load<Dictionary<string, object>>();
+        if (values.TryGetValue(DataDirectoryKey, out var stored))
+        {
+            if (stored is not string configured)
+                throw new InvalidDataException($"{DataDirectoryKey} 必须是字符串。");
+            if (!string.IsNullOrWhiteSpace(configured))
+                return Path.GetFullPath(configured, configRoot);
+        }
+
+        var relative = Path.Combine("data", Guid.NewGuid().ToString("N"));
+        context.SetValue(DataDirectoryKey, relative);
+        return Path.GetFullPath(relative, configRoot);
+    }
+
+    // Temporary bridge until the adapter SDK exposes the instance ID directly. Current ShiroBot
+    // keeps it on ConfigContext; tests and newer hosts may expose a public InstanceId property.
+    private static string? ResolveInstanceId(IConfigContext context)
+    {
+        var type = context.GetType();
+        var value = type.GetProperty("InstanceId", BindingFlags.Instance | BindingFlags.Public)?.GetValue(context)
+                    ?? type.GetField("_instanceId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(context);
+        if (value is not string { Length: > 0 } id || id is "." or ".." || id.StartsWith('.') ||
+            id.Length > 64 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '.' and not '-' and not '_'))
+            return null;
+        return id;
+    }
 
     internal static FileStream Acquire(string dataDir)
     {
