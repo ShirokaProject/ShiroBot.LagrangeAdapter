@@ -14,6 +14,11 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.32
+
+- 修复 PC/Mac/iPad 密码登录触发「新设备验证（`LOGIN_ERROR_NEW_DEVICE`）」时无限重试、验证链接不断跳转并触发 `150022040` 频繁操作风控的问题：修正 `Lagrange.Core` 中 `StrNtSuccToken` 判空取反错误，改用可取消的单并发异步轮询 `NewDeviceVerifyFlow`，验证失败或返回非 `OK` 时立即终止而不再重复拉取新链接。
+- 改进 Mac `7.0.5-55173` 无签冷启动 `BootstrapMacTokenAsync`：向 `relay/events` 附加 `bootstrap=1` 参数避免服务端误发需要 A2/D2 的 `SsoSecureA2Establish`，且在预登录发送失败时尽力回报 `relay/result` 以清除服务端缓存的待处理任务。
+
 ## v0.1.31
 
 - 修复多实例共用 `config.toml` 时数据目录冲突导致的「实例数据目录已被其他实例使用，请勿同时启动同一实例」报错：各实例按实例 ID 隔离到 `data/<实例ID>/`（不安全目录名或隐式单实例自动回退至独立的 `data/<GUID>/`），并规范化排他锁路径、加固异常/取消及清理阶段的文件锁释放。

@@ -159,7 +159,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
         if (client is null || client.Length != 64 || client.Any(c => !Uri.IsHexDigit(c)))
             throw new InvalidDataException("Invalid Mac bootstrap relay lease.");
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, $"relay/events?client={client}&uin={uinText}"));
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, $"relay/events?client={client}&uin={uinText}&bootstrap=1"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token);
         response.EnsureSuccessStatusCode();
@@ -192,6 +192,19 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
                     try { (retcode, replyBytes) = await preLoginSend(command, Convert.FromHexString(bodyHex), linked.Token); }
                     catch (Exception ex) when (!linked.IsCancellationRequested)
                     {
+                        try
+                        {
+                            await Post("relay/result", new
+                            {
+                                client, id, retcode = -1,
+                                body = "",
+                                uin = uinText, guid
+                            }, linked.Token);
+                        }
+                        catch
+                        {
+                            // Best-effort clear of server pending task; preserve original SSO error.
+                        }
                         return $"send_failed:{command}:{ex.GetType().Name}:{ex.Message}";
                     }
                     var reply = await Post("relay/result", new

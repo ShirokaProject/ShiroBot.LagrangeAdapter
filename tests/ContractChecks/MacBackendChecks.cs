@@ -74,7 +74,55 @@ internal static class MacBackendChecks
         await relayDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await relay.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
         Check(relayHandler.SawRegister && relayHandler.SawEvents && relayHandler.SawResult, "MacRelayFullLoopPassed");
-        Console.WriteLine("Mac token relay register/events/result contract check passed.");
+
+        using var bootHandler = new MacBootstrapHandler(guid);
+        using var bootCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var bootRelay = new LagrangeTokenRelay(relayOpts, "V1_MAC_NQ_7.0.5_55173_GW_B",
+            () => new(false, 123456, guid),
+            (_, _, _) => Task.FromResult((0, Array.Empty<byte>())),
+            bootCts.Token, bootHandler, isMac: true);
+        var bootOk = await bootRelay.BootstrapMacTokenAsync(123456, guid,
+            (cmd, body, _) =>
+            {
+                Check(cmd == "trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey" && body.SequenceEqual(new byte[] { 0xde, 0xad }), "MacBootstrapUsesEstablishCommand");
+                return Task.FromResult((0, new byte[] { 0xbe, 0xef }));
+            }, bootCts.Token);
+        Check(bootOk.Contains("ok=True", StringComparison.Ordinal) && bootHandler.SawBootstrapQuery && bootHandler.ResultCount == 1, "MacBootstrapSuccessContract");
+        var bootFail = await bootRelay.BootstrapMacTokenAsync(123456, guid,
+            (_, _, _) => Task.FromException<(int, byte[])>(new InvalidOperationException("sso rejected")),
+            bootCts.Token);
+        Check(bootFail.StartsWith("send_failed:trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey:", StringComparison.Ordinal) &&
+              bootHandler.ResultCount == 2 && bootHandler.LastRetcode == -1, "MacBootstrapSendFailedClearsServerPending");
+        Console.WriteLine("Mac token relay register/events/result and bootstrap contract check passed.");
+    }
+
+    private sealed class MacBootstrapHandler(string guid) : HttpMessageHandler
+    {
+        internal bool SawBootstrapQuery;
+        internal int ResultCount;
+        internal int LastRetcode;
+        private readonly string _lease = new('c', 64);
+        private readonly string _taskId = new('d', 32);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/mac/7.0.5-55173/relay/register")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{{\"code\":0,\"client\":\"{_lease}\"}}") };
+            if (path == "/mac/7.0.5-55173/relay/events")
+            {
+                if (request.RequestUri.Query.Contains("bootstrap=1", StringComparison.Ordinal)) SawBootstrapQuery = true;
+                var sse = $"event: task\ndata: {{\"id\":\"{_taskId}\",\"command\":\"trpc.o3.ecdh_access.EcdhAccess.SsoEstablishShareKey\",\"body\":\"dead\",\"uin\":\"123456\",\"guid\":\"{guid}\"}}\n\n";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, System.Text.Encoding.UTF8, "text/event-stream") };
+            }
+            if (path == "/mac/7.0.5-55173/relay/result")
+            {
+                var res = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!.AsObject();
+                ResultCount++;
+                LastRetcode = res["retcode"]!.GetValue<int>();
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"code\":0,\"ok\":true}") };
+            }
+            throw new Exception("Unexpected Mac bootstrap path: " + path);
+        }
     }
 
     private sealed class MacRelayHandler(string guid, TaskCompletionSource<bool> done) : HttpMessageHandler
