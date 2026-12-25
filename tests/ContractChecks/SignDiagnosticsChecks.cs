@@ -12,7 +12,73 @@ internal static class SignDiagnosticsChecks
         foreach (var error in new[] { HttpRequestError.ConnectionError, HttpRequestError.NameResolutionError,
                      HttpRequestError.SecureConnectionError, HttpRequestError.Unknown })
             await SigningTransportFailurePreservesRedactedCause(pathToken, error);
-        Console.WriteLine("Signing transport error categories, nested causes, HTTP status and credential redaction checks passed (8 cases).");
+        await SigningTrafficLoggingToggleAndRedactionCheck();
+        Console.WriteLine("Signing transport error categories, nested causes, HTTP status, traffic logging toggle and credential redaction checks passed.");
+    }
+
+    private static async Task SigningTrafficLoggingToggleAndRedactionCheck()
+    {
+        var defaultConfig = new LagrangeAdapterConfig();
+        if (defaultConfig.LogSignTraffic)
+            throw new Exception("LogSignTraffic must default to false.");
+
+        var config = new LagrangeAdapterConfig
+        {
+            SignServer = "https://sign.example.test/ipad/ss_secret_path_token",
+            RuntimePassword = "secret-password",
+            LogSignTraffic = false
+        };
+        var logs = new List<string>();
+        using var handler = new StaticReplyHandler(
+            HttpStatusCode.OK,
+            "{\"code\":0,\"data\":{\"sign\":\"aabb\",\"token\":\"ss_secret_path_token\",\"extra\":\"secret-password\"}}");
+        using var client = new LagrangeSignClient(config, CancellationToken.None, handler);
+        client.ConfigureTrafficLog(logs.Add, () => config.LogSignTraffic);
+
+        // Disabled: must emit no logs.
+        await client.RequestAsync("sign", new { uin = 123456L, cmd = "wtlogin.login", buffer = "abcd", seq = 1 });
+        if (logs.Count != 0)
+            throw new Exception("Signing traffic log emitted entries while LogSignTraffic was disabled.");
+
+        // Enabled dynamically: must emit request and response with secrets redacted.
+        config.LogSignTraffic = true;
+        await client.RequestAsync("sign", new { uin = 123456L, cmd = "wtlogin.login", buffer = "abcd", seq = 2 });
+        if (logs.Count != 2 ||
+            !logs[0].Contains("--> POST sign", StringComparison.Ordinal) ||
+            !logs[0].Contains("\"cmd\":\"wtlogin.login\"", StringComparison.Ordinal) ||
+            !logs[1].Contains("<-- POST sign HTTP 200", StringComparison.Ordinal) ||
+            !logs[1].Contains("\"sign\":\"aabb\"", StringComparison.Ordinal))
+            throw new Exception("Signing traffic log did not capture request and response bodies.");
+        foreach (var line in logs)
+            if (line.Contains("ss_secret_path_token", StringComparison.Ordinal) ||
+                line.Contains("secret-password", StringComparison.Ordinal))
+                throw new Exception("Signing traffic log leaked credentials.");
+
+        // Non-200 error response: must still capture raw HTTP status & body before throwing.
+        logs.Clear();
+        using var errorHandler = new StaticReplyHandler(HttpStatusCode.BadRequest, "{\"code\":-1,\"msg\":\"bad payload\"}");
+        using var errorClient = new LagrangeSignClient(config, CancellationToken.None, errorHandler);
+        errorClient.ConfigureTrafficLog(logs.Add);
+        try
+        {
+            await errorClient.RequestAsync("energy", new { uin = 123456L, cmd = "810_2" });
+            throw new Exception("Expected HTTP 400 signing request to fail.");
+        }
+        catch (HttpRequestException) { }
+        if (logs.Count != 2 ||
+            !logs[0].Contains("--> POST energy", StringComparison.Ordinal) ||
+            !logs[1].Contains("<-- POST energy HTTP 400", StringComparison.Ordinal) ||
+            !logs[1].Contains("bad payload", StringComparison.Ordinal))
+            throw new Exception("Signing traffic log did not capture HTTP error response body.");
+    }
+
+    private sealed class StaticReplyHandler(HttpStatusCode status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+            });
     }
 
     private static async Task SigningTransportFailurePreservesRedactedCause(bool pathToken, HttpRequestError error)

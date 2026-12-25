@@ -13,7 +13,7 @@ internal static class IpadDeviceCatalog
 }
 
 /// <summary>iPad /sign (4-field), /energy (2-field) and /attach (2-field) signing provider.</summary>
-internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDisposable
+internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDisposable, ISignTrafficLoggable
 {
     private readonly LagrangeSignClient _client;
     private readonly LagrangeAdapterConfig _options;
@@ -91,6 +91,9 @@ internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDispos
         var root = await _client.RequestAsync("attach", payload);
         return LagrangeSignClient.Hex(root["data"], "data");
     }
+
+    public void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null) =>
+        _client.ConfigureTrafficLog(log, isEnabled);
 
     public void Dispose() => _client.Dispose();
 }

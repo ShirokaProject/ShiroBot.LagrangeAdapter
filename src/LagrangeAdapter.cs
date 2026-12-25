@@ -193,6 +193,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         if (config.FetchAppInfo)
         {
             using var client = new LagrangeSignClient(config, _loginCancellation.Token);
+            client.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic || config.LogSignTraffic);
             var endpoint = protocol is Protocols.IPad or Protocols.Harmony or Protocols.MacOs && config.AccountUin > 0
                 ? $"appinfo?uin={config.AccountUin}"
                 : "appinfo";
@@ -221,6 +222,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         var resolved = LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
         LagrangeConnectionOptions.ValidatePlatform(protocol, resolved);
         if (!string.IsNullOrWhiteSpace(config.SignServer))
+        {
             _signProvider = protocol switch
             {
                 Protocols.IPad => new LagrangeIpadSignProvider(config, _loginCancellation.Token, remoteGuid),
@@ -228,6 +230,9 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 Protocols.AndroidPhone or Protocols.AndroidPad => new LagrangeAndroidSignProvider(config, _loginCancellation.Token),
                 _ => new LagrangeSignProvider(config, _loginCancellation.Token, handler: null, expectedGuid: remoteGuid)
             };
+            if (_signProvider is ISignTrafficLoggable loggable)
+                loggable.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic);
+        }
         var botConfig = config.CreateBotConfig(protocol);
         botConfig.SignProvider = _signProvider;
         Directory.CreateDirectory(dataDir);
@@ -304,6 +309,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         _musicCardSigner = string.IsNullOrWhiteSpace(config.MusicSignServer)
             ? null
             : new LagrangeMusicCardSigner(config, _loginCancellation.Token);
+        _musicCardSigner?.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic);
         _services.ActiveContext = context;
         _services.MusicCardSigner = _musicCardSigner;
         _session = _services;
@@ -394,12 +400,74 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         Logger.Success($"Lagrange 登录成功 - {context.BotInfo?.Name} ({context.BotUin})");
     }
 
+    private void LogSignTrafficMessage(string message)
+    {
+        Logger.Info(message);
+        RecordLoginLog("INF", message);
+    }
+
     private async Task EnsureBotInfoAsync(BotContext context, CancellationToken token)
     {
-        if (!string.IsNullOrWhiteSpace(context.BotInfo?.Name) || context.BotUin == 0) return;
+        if (context.BotUin == 0) return;
+        var needName = string.IsNullOrWhiteSpace(context.BotInfo?.Name);
+        var needUid = string.IsNullOrWhiteSpace(context.Keystore.Uid);
+        if (!needName && !needUid) return;
+
+        if (needName && !needUid)
+        {
+            try
+            {
+                var info = await context.FetchStrangerByUid(context.Keystore.Uid).WaitAsync(TimeSpan.FromSeconds(5), token);
+                if (!string.IsNullOrWhiteSpace(info.Nickname))
+                {
+                    context.Keystore.BotInfo = new BotInfo((byte)Math.Clamp(info.Age, 0, byte.MaxValue),
+                        (byte)info.Gender, info.Nickname);
+                    return;
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                Logger.Warning($"按 UID 获取当前账号昵称失败: {ex.Message}");
+            }
+        }
+
+        if (needUid)
+        {
+            try
+            {
+                var groups = await context.FetchGroups().WaitAsync(TimeSpan.FromSeconds(5), token);
+                if (groups.Count > 0)
+                {
+                    var members = await context.FetchMembers(groups[0].GroupUin).WaitAsync(TimeSpan.FromSeconds(5), token);
+                    var selfMember = members.FirstOrDefault(member => member.Uin == context.BotUin);
+                    if (selfMember is not null)
+                    {
+                        if (!string.IsNullOrEmpty(selfMember.Uid))
+                            context.Keystore.Uid = selfMember.Uid;
+                        if (needName && !string.IsNullOrWhiteSpace(selfMember.Nickname))
+                        {
+                            context.Keystore.BotInfo = new BotInfo(
+                                context.Keystore.BotInfo?.Age ?? 0,
+                                context.Keystore.BotInfo?.Gender ?? 0,
+                                selfMember.Nickname);
+                            return;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                Logger.Warning($"从群成员列表补齐当前账号身份信息失败: {ex.Message}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(context.BotInfo?.Name)) return;
+
         try
         {
-            var info = await context.FetchStranger(context.BotUin).WaitAsync(TimeSpan.FromSeconds(5), token);
+            var info = !string.IsNullOrWhiteSpace(context.Keystore.Uid)
+                ? await context.FetchStrangerByUid(context.Keystore.Uid).WaitAsync(TimeSpan.FromSeconds(5), token)
+                : await context.FetchStranger(context.BotUin).WaitAsync(TimeSpan.FromSeconds(5), token);
             if (!string.IsNullOrWhiteSpace(info.Nickname))
                 context.Keystore.BotInfo = new BotInfo((byte)Math.Clamp(info.Age, 0, byte.MaxValue),
                     (byte)info.Gender, info.Nickname);
@@ -873,6 +941,11 @@ public sealed class LagrangeAdapterConfig
     [ConfigField("自定义签名服务的请求超时，单位秒。", Label = "签名请求超时", Group = "sign", GroupLabel = "签名服务", GroupOrder = 30,
         Order = 50, Min = 1, Max = 600)]
     public int SignTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>开启后输出每次签名请求的接口、请求体、状态码、耗时与返回体（自动隐藏 Token 与密码）。</summary>
+    [ConfigField("开启后输出每次签名服务的请求与返回内容（自动隐藏 Token 与密码），排查签名问题时开启。", Label = "打印签名请求日志", Group = "sign",
+        GroupLabel = "签名服务", GroupOrder = 30, Order = 55)]
+    public bool LogSignTraffic { get; set; } = false;
 
     /// <summary>音卡签名服务地址；发送未签名的 QQ 音乐卡片时自动调用签名。</summary>
     [ConfigField("发送未签名的音乐卡片时自动调用此地址签卡（例如 SignAuther 的 /music/sign 或 /music/<Token>）；留空则原样发送。", Label = "音卡签名地址", Group = "sign", GroupLabel = "签名服务",

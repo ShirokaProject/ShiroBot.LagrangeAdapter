@@ -294,10 +294,11 @@ internal static class IpadLoginChecks
             savedCookie != "nt-cookie-123")
             throw new Exception("iPad NTLogin captcha challenge or cookie preservation mismatch.");
 
-        // 3. Verify Parse stores Uid + A1/A2/D2/D2Key on success.
+        // 3. Verify Parse stores Uid + NickName + A1/A2/D2/D2Key on success.
         var rspBodyType = core.GetType("Lagrange.Core.Internal.Packets.Login.NTLoginPasswordLoginRspBody")!;
         var ticketsType = core.GetType("Lagrange.Core.Internal.Packets.Login.NTLoginTickets")!;
         var accountType = core.GetType("Lagrange.Core.Internal.Packets.Login.NTLoginAccoutInfo")!;
+        var profileType = core.GetType("Lagrange.Core.Internal.Packets.Login.NTLoginUserProfile")!;
 
         var tickets = Activator.CreateInstance(ticketsType)!;
         ticketsType.GetProperty("A1")!.SetValue(tickets, new byte[] { 1, 2, 3 });
@@ -305,9 +306,13 @@ internal static class IpadLoginChecks
         ticketsType.GetProperty("D2")!.SetValue(tickets, new byte[] { 7, 8, 9 });
         ticketsType.GetProperty("D2Key")!.SetValue(tickets, new byte[16]);
 
+        var userProfile = Activator.CreateInstance(profileType)!;
+        profileType.GetProperty("NickName")!.SetValue(userProfile, Encoding.UTF8.GetBytes("iPadBot"));
+
         var account = Activator.CreateInstance(accountType)!;
         accountType.GetProperty("Uin")!.SetValue(account, 123456789UL);
         accountType.GetProperty("Uid")!.SetValue(account, "u_ipad_verified_uid");
+        accountType.GetProperty("UserProfile")!.SetValue(account, userProfile);
 
         var okBody = Activator.CreateInstance(rspBodyType)!;
         rspBodyType.GetProperty("Tickets")!.SetValue(okBody, tickets);
@@ -330,8 +335,80 @@ internal static class IpadLoginChecks
         var okResp = await InvokeValueTaskAsync(parseMethod, pwdService, [PbSerialize(forwardType, okFwd), bot]);
         if (Convert.ToInt32(okResp.GetType().GetProperty("State")!.GetValue(okResp)!) != 0 ||
             keystore.Uid != "u_ipad_verified_uid" ||
+            keystore.BotInfo?.Name != "iPadBot" ||
             !keystore.WLoginSigs.A2.SequenceEqual(new byte[] { 4, 5, 6 }))
-            throw new Exception("iPad NTLogin success did not persist Uid and tickets.");
+            throw new Exception("iPad NTLogin success did not persist Uid, nickname, and tickets.");
+
+        // 3b. Verify FetchStrangerService UID mode (Reserved=0), blank UID guard, minimal response parsing,
+        // CacheContext empty-UID guard, and NTV2RichMedia fallback UID.
+        var fetchServiceType = core.GetType("Lagrange.Core.Internal.Services.System.FetchStrangerService")!;
+        var fetchService = Activator.CreateInstance(fetchServiceType)!;
+        var fetchBuild = fetchServiceType.GetMethod("Build", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var fetchParse = fetchServiceType.GetMethod("Parse", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var byUidEventType = core.GetType("Lagrange.Core.Internal.Events.System.FetchStrangerByUidEventReq")!;
+        var oidbType = core.GetType("Lagrange.Core.Internal.Packets.Service.Oidb")!;
+
+        var uidReqBytes = await (ValueTask<ReadOnlyMemory<byte>>)fetchBuild.Invoke(
+            fetchService, [Activator.CreateInstance(byUidEventType, ["u_ipad_verified_uid"])!, bot])!;
+        var uidOidb = PbDeserialize(oidbType, uidReqBytes.ToArray());
+        if ((uint)oidbType.GetProperty("Command")!.GetValue(uidOidb)! != 0xfe1u ||
+            (uint)oidbType.GetProperty("Service")!.GetValue(uidOidb)! != 2u ||
+            (uint)oidbType.GetProperty("Reserved")!.GetValue(uidOidb)! != 0u)
+            throw new Exception("FetchStrangerByUid OIDB envelope mismatch.");
+
+        try
+        {
+            await (ValueTask<ReadOnlyMemory<byte>>)fetchBuild.Invoke(
+                fetchService, [Activator.CreateInstance(byUidEventType, [""])!, bot])!;
+            throw new Exception("FetchStrangerByUid accepted an empty UID.");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is ArgumentException) { }
+        catch (ArgumentException) { }
+
+        // Parse a minimal 0xfe1_2 response carrying only nickname (20002) and school (20021).
+        var minimalBody = new ProtoWire().Message(1, new ProtoWire()
+            .Message(2, new ProtoWire()
+                .Message(2, new ProtoWire().UInt(1, 20002).Text(2, "MinimalNick"))
+                .Message(2, new ProtoWire().UInt(1, 20021).Text(2, "TestSchool")))
+            .UInt(3, 2387356381UL));
+        var minimalOidb = new ProtoWire().UInt(1, 0xfe1).UInt(2, 2).UInt(3, 0).Bytes(4, minimalBody.ToArray()).ToArray();
+        var parsedStrangerResp = await InvokeValueTaskAsync(fetchParse, fetchService, [(ReadOnlyMemory<byte>)minimalOidb, bot]);
+        var parsedStranger = parsedStrangerResp.GetType().GetProperty("Stranger")!.GetValue(parsedStrangerResp)!;
+        if ((string)parsedStranger.GetType().GetProperty("Nickname")!.GetValue(parsedStranger)! != "MinimalNick" ||
+            (string?)parsedStranger.GetType().GetProperty("School")!.GetValue(parsedStranger) != "TestSchool")
+            throw new Exception("FetchStrangerService failed to parse minimal profile response.");
+
+        var cacheContext = typeof(BotContext).GetProperty("CacheContext", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bot)!;
+        var resolveUin = cacheContext.GetType().GetMethod("ResolveUin", BindingFlags.Instance | BindingFlags.Public)!;
+        if ((long)resolveUin.Invoke(cacheContext, [""])! != 0L)
+            throw new Exception("CacheContext.ResolveUin did not short-circuit empty UID.");
+
+        var richMediaType = core.GetType("Lagrange.Core.Internal.Packets.Service.NTV2RichMedia")!;
+        var buildDownloadReq = richMediaType.GetMethod("BuildDownloadReq", BindingFlags.Static | BindingFlags.Public)!;
+        var downloadExtType = core.GetType("Lagrange.Core.Internal.Packets.Service.DownloadExt")!;
+        var msgInfoType = core.GetType("Lagrange.Core.Internal.Packets.Service.MsgInfo")!;
+        var msgInfoBodyType = core.GetType("Lagrange.Core.Internal.Packets.Service.MsgInfoBody")!;
+        var indexNodeType = core.GetType("Lagrange.Core.Internal.Packets.Service.IndexNode")!;
+        var fileInfoType = core.GetType("Lagrange.Core.Internal.Packets.Service.FileInfo")!;
+        var fakeMessage = Lagrange.Core.Message.BotMessage.CreateCustomFriend(123456789L, "", 123456789L, "", 0, []);
+        var imgEntity = new Lagrange.Core.Message.Entities.ImageEntity();
+        var indexNode = Activator.CreateInstance(indexNodeType)!;
+        indexNodeType.GetProperty("Info")!.SetValue(indexNode, Activator.CreateInstance(fileInfoType)!);
+        var bodyEntry = Activator.CreateInstance(msgInfoBodyType)!;
+        msgInfoBodyType.GetProperty("Index")!.SetValue(bodyEntry, indexNode);
+        var bodyList = Activator.CreateInstance(typeof(List<>).MakeGenericType(msgInfoBodyType))!;
+        bodyList.GetType().GetMethod("Add")!.Invoke(bodyList, [bodyEntry]);
+        var msgInfo = Activator.CreateInstance(msgInfoType)!;
+        msgInfoType.GetProperty("MsgInfoBody")!.SetValue(msgInfo, bodyList);
+        typeof(Lagrange.Core.Message.Entities.RichMediaEntityBase)
+            .GetProperty("MsgInfo", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(imgEntity, msgInfo);
+        var dlReq = buildDownloadReq.Invoke(null, [fakeMessage, imgEntity, Activator.CreateInstance(downloadExtType)!, keystore.Uid])!;
+        var reqHead = dlReq.GetType().GetProperty("ReqHead")!.GetValue(dlReq)!;
+        var scene = reqHead.GetType().GetProperty("Scene")!.GetValue(reqHead)!;
+        var c2c = scene.GetType().GetProperty("C2C")!.GetValue(scene)!;
+        if ((string)c2c.GetType().GetProperty("TargetUid")!.GetValue(c2c)! != "u_ipad_verified_uid")
+            throw new Exception("NTV2RichMedia.BuildDownloadReq did not use fallback UID when contact UID is empty.");
 
         // 4. Verify InfoSyncServiceAndroid builds iPad Apple/iPadOS register metadata with RegisterVendorType=0.
         var infoSyncType = core.GetType("Lagrange.Core.Internal.Services.System.InfoSyncServiceAndroid")!;

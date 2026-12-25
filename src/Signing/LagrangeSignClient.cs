@@ -1,15 +1,25 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace ShiroBot.LagrangeAdapter;
 
-internal sealed class LagrangeSignClient : IDisposable
+internal interface ISignTrafficLoggable
+{
+    void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null);
+}
+
+internal sealed class LagrangeSignClient : IDisposable, ISignTrafficLoggable
 {
     private readonly HttpClient _client;
     private readonly Uri _base;
     private readonly LagrangeAdapterConfig _options;
     private readonly CancellationToken _stopping;
+    private Action<string>? _trafficLog;
+    private Func<bool>? _isTrafficLogEnabled;
+    private long _requestCounter;
 
     internal LagrangeSignClient(LagrangeAdapterConfig options, CancellationToken stopping,
         HttpMessageHandler? handler = null)
@@ -34,6 +44,21 @@ internal sealed class LagrangeSignClient : IDisposable
             _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.SignToken);
     }
 
+    public void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null)
+    {
+        _trafficLog = log;
+        _isTrafficLogEnabled = isEnabled;
+    }
+
+    private bool ShouldLogTraffic =>
+        _trafficLog is not null && (_isTrafficLogEnabled?.Invoke() ?? _options.LogSignTraffic);
+
+    private void EmitTrafficLog(string message) =>
+        _trafficLog?.Invoke(LagrangeSecrets.Redact(message, _options));
+
+    private static string FormatPayload(object payload) =>
+        payload is JsonNode node ? node.ToJsonString() : JsonSerializer.Serialize(payload);
+
     internal Task<JsonObject> RequestAsync(string endpoint, object? payload = null) =>
         RequestWithCancellationAsync(endpoint, payload, CancellationToken.None);
 
@@ -43,6 +68,16 @@ internal sealed class LagrangeSignClient : IDisposable
             ? CancellationTokenSource.CreateLinkedTokenSource(_stopping, cancellationToken)
             : null;
         var token = linked?.Token ?? _stopping;
+        var logTraffic = ShouldLogTraffic;
+        var method = payload is null ? "GET" : "POST";
+        var seqId = logTraffic ? Interlocked.Increment(ref _requestCounter) : 0;
+        var started = logTraffic ? Stopwatch.GetTimestamp() : 0;
+        var responseLogged = false;
+        if (logTraffic)
+        {
+            var reqBody = payload is null ? "" : $" body={FormatPayload(payload)}";
+            EmitTrafficLog($"[Sign][#{seqId}] --> {method} {endpoint}{reqBody}");
+        }
         try
         {
             using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post,
@@ -50,6 +85,12 @@ internal sealed class LagrangeSignClient : IDisposable
             if (payload is not null) request.Content = JsonContent.Create(payload);
             using var response = await _client.SendAsync(request, token);
             var body = await response.Content.ReadAsStringAsync(token);
+            if (logTraffic)
+            {
+                responseLogged = true;
+                var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                EmitTrafficLog($"[Sign][#{seqId}] <-- {method} {endpoint} HTTP {(int)response.StatusCode} ({elapsedMs:F0}ms) body={body}");
+            }
             JsonObject? root;
             try { root = JsonNode.Parse(body) as JsonObject; }
             catch (System.Text.Json.JsonException)
@@ -68,12 +109,23 @@ internal sealed class LagrangeSignClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
+            if (logTraffic && !responseLogged)
+            {
+                var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                EmitTrafficLog($"[Sign][#{seqId}] <-- {method} {endpoint} ERROR ({elapsedMs:F0}ms) {ex.HttpRequestError}: {ex.Message}");
+            }
             // Network exceptions can contain the full URL, including a path Token.
             var details = new List<string> { $"签名服务请求失败 ({ex.HttpRequestError}): {ex.Message}" };
             for (var cause = ex.InnerException; cause is not null; cause = cause.InnerException)
                 details.Add($"{cause.GetType().Name}: {cause.Message}");
             throw new HttpRequestException(ex.HttpRequestError, LagrangeSecrets.Redact(string.Join(" --> ", details), _options),
                 inner: null, ex.StatusCode);
+        }
+        catch (Exception ex) when (logTraffic && !responseLogged)
+        {
+            var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            EmitTrafficLog($"[Sign][#{seqId}] <-- {method} {endpoint} ERROR ({elapsedMs:F0}ms) {ex.GetType().Name}: {ex.Message}");
+            throw;
         }
     }
 

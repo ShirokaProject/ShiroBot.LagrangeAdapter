@@ -112,13 +112,8 @@ internal sealed class LagrangeProtocol
         RequireSuccess(ProtoWire.Child(result, 1));
     }
 
-    internal static async Task<string> Uid(BotContext context, long uin, CancellationToken token)
-    {
-        if (uin == context.BotUin && !string.IsNullOrEmpty(context.Keystore.Uid)) return context.Keystore.Uid;
-        var stranger = await context.FetchStranger(uin).WaitAsync(token);
-        if (string.IsNullOrEmpty(stranger.Uid)) throw new InvalidOperationException("无法解析目标账号的 UID。");
-        return stranger.Uid;
-    }
+    internal static Task<string> Uid(BotContext context, long uin, CancellationToken token) =>
+        ResolveContactUidAsync(context, uin, token);
     internal async Task<string> PrivateFile(string receiverUid, string fileId, string hash, CancellationToken token)
     {
         var result = await Oidb(0xe37, 1200, new ProtoWire().UInt(1, 1200).UInt(2, 1)

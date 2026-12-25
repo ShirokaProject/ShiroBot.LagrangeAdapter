@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -14,12 +15,15 @@ namespace ShiroBot.LagrangeAdapter;
 /// Already-signed cards (containing a non-empty `config.token`) and non-music LightApps
 /// pass through unchanged.
 /// </summary>
-internal sealed class LagrangeMusicCardSigner : IDisposable
+internal sealed class LagrangeMusicCardSigner : IDisposable, ISignTrafficLoggable
 {
     private readonly HttpClient _client;
     private readonly Uri _endpoint;
     private readonly LagrangeAdapterConfig _options;
     private readonly CancellationToken _stopping;
+    private Action<string>? _trafficLog;
+    private Func<bool>? _isTrafficLogEnabled;
+    private long _requestCounter;
 
     internal LagrangeMusicCardSigner(
         LagrangeAdapterConfig options,
@@ -239,15 +243,28 @@ internal sealed class LagrangeMusicCardSigner : IDisposable
             ? CancellationTokenSource.CreateLinkedTokenSource(_stopping, cancellationToken)
             : null;
         var token = linked?.Token ?? _stopping;
+        var logTraffic = _trafficLog is not null && (_isTrafficLogEnabled?.Invoke() ?? _options.LogSignTraffic);
+        var seqId = logTraffic ? Interlocked.Increment(ref _requestCounter) : 0;
+        var started = logTraffic ? Stopwatch.GetTimestamp() : 0;
+        var responseLogged = false;
+        var payloadJson = payload.ToJsonString();
+        if (logTraffic)
+            EmitTrafficLog($"[MusicSign][#{seqId}] --> POST music body={payloadJson}");
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, _endpoint)
             {
-                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+                Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
             };
             request.Headers.TryAddWithoutValidation("Idempotency-Key", Guid.NewGuid().ToString("D"));
             using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+            if (logTraffic)
+            {
+                responseLogged = true;
+                var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                EmitTrafficLog($"[MusicSign][#{seqId}] <-- POST music HTTP {(int)response.StatusCode} ({elapsedMs:F0}ms) body={body}");
+            }
             JsonObject? root;
             try { root = JsonNode.Parse(body) as JsonObject; }
             catch (JsonException)
@@ -272,6 +289,11 @@ internal sealed class LagrangeMusicCardSigner : IDisposable
         }
         catch (HttpRequestException ex)
         {
+            if (logTraffic && !responseLogged)
+            {
+                var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                EmitTrafficLog($"[MusicSign][#{seqId}] <-- POST music ERROR ({elapsedMs:F0}ms) {ex.HttpRequestError}: {ex.Message}");
+            }
             var details = new List<string> { $"音卡签名请求失败 ({ex.HttpRequestError}): {ex.Message}" };
             for (var cause = ex.InnerException; cause is not null; cause = cause.InnerException)
                 details.Add($"{cause.GetType().Name}: {cause.Message}");
@@ -281,7 +303,22 @@ internal sealed class LagrangeMusicCardSigner : IDisposable
                 inner: null,
                 ex.StatusCode);
         }
+        catch (Exception ex) when (logTraffic && !responseLogged)
+        {
+            var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            EmitTrafficLog($"[MusicSign][#{seqId}] <-- POST music ERROR ({elapsedMs:F0}ms) {ex.GetType().Name}: {ex.Message}");
+            throw;
+        }
     }
+
+    public void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null)
+    {
+        _trafficLog = log;
+        _isTrafficLogEnabled = isEnabled;
+    }
+
+    private void EmitTrafficLog(string message) =>
+        _trafficLog?.Invoke(LagrangeSecrets.Redact(message, _options));
 
     private string Detail(JsonObject? root)
     {

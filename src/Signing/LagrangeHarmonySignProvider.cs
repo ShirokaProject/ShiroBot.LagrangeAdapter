@@ -33,7 +33,7 @@ internal static class HarmonyDeviceCatalog
 /// HarmonyOS 9.2.71 O3-only signing provider.
 /// Energy and TLV553 always return empty arrays so Lagrange.Core omits TLV 0x544 and 0x553.
 /// </summary>
-internal sealed class LagrangeHarmonySignProvider : AndroidBotSignProvider, IDisposable
+internal sealed class LagrangeHarmonySignProvider : AndroidBotSignProvider, IDisposable, ISignTrafficLoggable
 {
     private readonly LagrangeSignClient _client;
     private readonly LagrangeAdapterConfig _options;
@@ -94,6 +94,9 @@ internal sealed class LagrangeHarmonySignProvider : AndroidBotSignProvider, IDis
     public override Task<byte[]> GetEnergy(long uin, string data) => Task.FromResult<byte[]>([]);
 
     public override Task<byte[]> GetDebugXwid(long uin, string data) => Task.FromResult<byte[]>([]);
+
+    public void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null) =>
+        _client.ConfigureTrafficLog(log, isEnabled);
 
     public void Dispose() => _client.Dispose();
 }

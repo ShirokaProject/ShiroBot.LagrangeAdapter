@@ -4,7 +4,7 @@ using Lagrange.Core.Common;
 namespace ShiroBot.LagrangeAdapter;
 
 /// <summary>Lagrange POST sign API. Command list mirrors the pinned upstream provider.</summary>
-internal sealed class LagrangeSignProvider : BotSignProvider, IDisposable
+internal sealed class LagrangeSignProvider : BotSignProvider, IDisposable, ISignTrafficLoggable
 {
     private readonly LagrangeSignClient _client;
     private readonly LagrangeAdapterConfig _options;
@@ -623,6 +623,9 @@ internal sealed class LagrangeSignProvider : BotSignProvider, IDisposable
             ? throw new InvalidDataException("AppInfo.CurrentVersion 不能为空。")
             : $"V1_{platform}_NQ_{info.CurrentVersion.Replace('-', '_')}_GW_B";
     }
+
+    public void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null) =>
+        _client.ConfigureTrafficLog(log, isEnabled);
 
     public void Dispose() => _client.Dispose();
 }

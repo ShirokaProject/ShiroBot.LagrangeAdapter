@@ -4,7 +4,7 @@ using Lagrange.Core.Common;
 namespace ShiroBot.LagrangeAdapter;
 
 /// <summary>Yogurt Android /sign, /energy and /get_tlv553 contract.</summary>
-internal sealed class LagrangeAndroidSignProvider : AndroidBotSignProvider, IDisposable
+internal sealed class LagrangeAndroidSignProvider : AndroidBotSignProvider, IDisposable, ISignTrafficLoggable
 {
     private readonly LagrangeSignClient _client;
     private readonly LagrangeAdapterConfig _options;
@@ -70,6 +70,9 @@ internal sealed class LagrangeAndroidSignProvider : AndroidBotSignProvider, IDis
         var root = await _client.RequestAsync("get_tlv553", payload);
         return LagrangeSignClient.Hex(root["data"], "data", false);
     }
+
+    public void ConfigureTrafficLog(Action<string>? log, Func<bool>? isEnabled = null) =>
+        _client.ConfigureTrafficLog(log, isEnabled);
 
     public void Dispose() => _client.Dispose();
 }
