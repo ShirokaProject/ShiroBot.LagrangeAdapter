@@ -206,7 +206,54 @@ events.EventReceived += _ =>
 await (Task)eventServiceType.GetMethod("PublishAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
     .Invoke(events, [mapped])!;
 if (received != 2) throw new Exception("All asynchronous event subscribers must be awaited.");
-Console.WriteLine("Event subscriber dispatch checks passed.");
+
+// Self-message reporting toggle: default false suppresses self MessageEvent while still caching and notifying MessagePushed.
+var selfConfig = new LagrangeAdapterConfig();
+if (selfConfig.ReportSelfMessage)
+    throw new Exception("ReportSelfMessage must default to false.");
+var reportSelfProp = typeof(LagrangeAdapterConfig).GetProperty(nameof(LagrangeAdapterConfig.ReportSelfMessage))!;
+if (reportSelfProp.GetCustomAttribute<ShiroBot.SDK.Config.ConfigFieldAttribute>()?.Label != "上报自身消息")
+    throw new Exception("ReportSelfMessage dashboard label mismatch.");
+var selfBotKeystore = Lagrange.Core.Common.BotKeystore.CreateEmpty();
+selfBotKeystore.Uin = 10001;
+using (var selfBot = Lagrange.Core.Common.Interface.BotFactory.Create(new Lagrange.Core.Common.BotConfig(), selfBotKeystore))
+{
+    var selfSession = new LagrangeSession { ActiveContext = selfBot };
+    var pushedCount = 0;
+    selfSession.MessagePushed += _ => pushedCount++;
+    var selfEvents = (ShiroBot.SDK.Adapter.IEventService)Activator.CreateInstance(eventServiceType, nonPublic: true)!;
+    eventServiceType.GetMethod("Attach")!.Invoke(selfEvents, [selfSession]);
+    var publishedEvents = new List<ShiroBot.SDK.Models.BotEvent>();
+    selfEvents.EventReceived += ev => { publishedEvents.Add(ev); return Task.CompletedTask; };
+    var onMessage = eventServiceType.GetMethod("OnMessageAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    var reportSelfSetter = eventServiceType.GetProperty("ReportSelfMessage", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    var selfGroupMsg = Lagrange.Core.Message.BotMessage.CreateCustomGroup(500, 10001, "bot", 1700000000, []);
+    selfGroupMsg.Sequence = 101;
+    var otherGroupMsg = Lagrange.Core.Message.BotMessage.CreateCustomGroup(500, 20002, "user", 1700000001, []);
+    otherGroupMsg.Sequence = 102;
+    var selfFriendMsg = Lagrange.Core.Message.BotMessage.CreateCustomFriend(10001, "bot", 20002, "user", 1700000002, []);
+    selfFriendMsg.Sequence = 103;
+    var otherFriendMsg = Lagrange.Core.Message.BotMessage.CreateCustomFriend(20002, "user", 10001, "bot", 1700000003, []);
+    otherFriendMsg.Sequence = 104;
+
+    await (Task)onMessage.Invoke(selfEvents, [new Lagrange.Core.Events.EventArgs.BotMessageEvent(selfGroupMsg, ReadOnlyMemory<byte>.Empty), selfSession])!;
+    await (Task)onMessage.Invoke(selfEvents, [new Lagrange.Core.Events.EventArgs.BotMessageEvent(selfFriendMsg, ReadOnlyMemory<byte>.Empty), selfSession])!;
+    await (Task)onMessage.Invoke(selfEvents, [new Lagrange.Core.Events.EventArgs.BotMessageEvent(otherGroupMsg, ReadOnlyMemory<byte>.Empty), selfSession])!;
+    await (Task)onMessage.Invoke(selfEvents, [new Lagrange.Core.Events.EventArgs.BotMessageEvent(otherFriendMsg, ReadOnlyMemory<byte>.Empty), selfSession])!;
+    if (pushedCount != 4 || selfSession.FindMessage(101, 500, true) is null || selfSession.FindMessage(103, 20002, false) is null)
+        throw new Exception("Suppressed self messages must still be cached and trigger MessagePushed.");
+    if (publishedEvents.Count != 2 || publishedEvents.OfType<ShiroBot.SDK.Models.MessageEvent>().Any(x => x.Sender.Id == "10001"))
+        throw new Exception("Self messages must not be published when ReportSelfMessage is false.");
+
+    reportSelfSetter.SetValue(selfEvents, true);
+    publishedEvents.Clear();
+    await (Task)onMessage.Invoke(selfEvents, [new Lagrange.Core.Events.EventArgs.BotMessageEvent(selfGroupMsg, ReadOnlyMemory<byte>.Empty), selfSession])!;
+    await (Task)onMessage.Invoke(selfEvents, [new Lagrange.Core.Events.EventArgs.BotMessageEvent(selfFriendMsg, ReadOnlyMemory<byte>.Empty), selfSession])!;
+    if (publishedEvents.Count != 2 || publishedEvents.OfType<ShiroBot.SDK.Models.MessageEvent>().Count(x => x.Sender.Id == "10001") != 2)
+        throw new Exception("Self messages must be published when ReportSelfMessage is true.");
+}
+Console.WriteLine("Event subscriber dispatch and self-message reporting toggle checks passed.");
 
 var optionsType = assembly.GetType("ShiroBot.LagrangeAdapter.LagrangeConnectionOptions")!;
 var resolve = optionsType.GetMethod("ResolveAppInfo", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -341,7 +388,7 @@ var configKeys = typeof(LagrangeAdapterConfig).GetProperties().Select(x =>
 foreach (var requiredKey in new[]
          {
              "sign_server", "sign_token", "sign_proxy_url", "sign_timeout_seconds", "app_info_path", "use_ipv6_network",
-             "auto_re_login"
+             "auto_re_login", "report_self_message"
          })
     if (!configKeys.Contains(requiredKey))
         throw new Exception($"Configuration key was renamed unexpectedly: {requiredKey}");
@@ -485,12 +532,24 @@ try
     var configPath = Path.Combine(rootStorage, "config.toml");
     var configA = new StoredConfigContext(configPath) { InstanceId = "qq-a" };
     var configB = new StoredConfigContext(configPath) { InstanceId = "qq-b" };
+    var hostConfigA = new PrivateInstanceConfigContext(configPath, "111");
+    var hostConfigB = new PrivateInstanceConfigContext(configPath, "mml");
+    var reservedIdConfig = new PrivateInstanceConfigContext(configPath, "CON");
+    var trailingDotConfig = new PrivateInstanceConfigContext(configPath, "qq-a.");
     var resolveDataDir = storage.GetMethod("ResolveDataDir", BindingFlags.NonPublic | BindingFlags.Static)!;
     var firstDir = (string)resolveDataDir.Invoke(null, [configA])!;
     var secondDir = (string)resolveDataDir.Invoke(null, [configB])!;
+    var hostDirA = (string)resolveDataDir.Invoke(null, [hostConfigA])!;
+    var hostDirB = (string)resolveDataDir.Invoke(null, [hostConfigB])!;
+    var reservedDir = (string)resolveDataDir.Invoke(null, [reservedIdConfig])!;
+    var trailingDotDir = (string)resolveDataDir.Invoke(null, [trailingDotConfig])!;
     var expectedRoot = Path.Combine(rootStorage, "data");
-    if (firstDir != Path.Combine(expectedRoot, "qq-a") || secondDir != Path.Combine(expectedRoot, "qq-b"))
+    if (firstDir != Path.Combine(expectedRoot, "qq-a") || secondDir != Path.Combine(expectedRoot, "qq-b") ||
+        hostDirA != Path.Combine(expectedRoot, "111") || hostDirB != Path.Combine(expectedRoot, "mml"))
         throw new Exception("Instances sharing config.toml must resolve the data directory from their instance ID.");
+    if (reservedDir == Path.Combine(expectedRoot, "CON") || trailingDotDir == Path.Combine(expectedRoot, "qq-a.") ||
+        !reservedIdConfig.Values.ContainsKey("data_directory") || !trailingDotConfig.Values.ContainsKey("data_directory"))
+        throw new Exception("Unsafe Windows directory instance IDs must fall back to isolated generated data_directory.");
     if ((string)resolveDataDir.Invoke(null, [configA])! != firstDir)
         throw new Exception("Instance data directory changed between resolutions.");
     var legacyConfigA = new StoredConfigContext(configPath);
@@ -503,10 +562,12 @@ try
     var acquire = storage.GetMethod("Acquire", BindingFlags.NonPublic | BindingFlags.Static)!;
     using ((IDisposable)acquire.Invoke(null, [firstDir])!)
     using ((IDisposable)acquire.Invoke(null, [secondDir])!)
+    using ((IDisposable)acquire.Invoke(null, [hostDirA])!)
+    using ((IDisposable)acquire.Invoke(null, [hostDirB])!)
     {
         try
         {
-            using var duplicate = (IDisposable)acquire.Invoke(null, [firstDir])!;
+            using var duplicate = (IDisposable)acquire.Invoke(null, [firstDir + Path.DirectorySeparatorChar])!;
             throw new Exception("Duplicate instance directory was accepted.");
         }
         catch (TargetInvocationException ex) when (ex.InnerException is IOException)
@@ -601,6 +662,18 @@ internal sealed class YogurtSignHandler(string expectedQua) : HttpMessageHandler
                 System.Text.Encoding.UTF8, "application/json")
         };
     }
+}
+
+internal sealed class PrivateInstanceConfigContext(string path, string? instanceId) : ShiroBot.SDK.Config.IConfigContext
+{
+    private readonly string? _instanceId = instanceId;
+    public Dictionary<string, object> Values { get; } = new();
+    public string ConfigPath => path;
+    public T Load<T>() where T : class, new() => Values as T ?? new T();
+    public void Save<T>(T value) where T : class { }
+    public void SetValue(string keyPath, object? value) => Values[keyPath] = value!;
+    public IDisposable Watch<T>(Action<T> changed, int debounceMs = 500) where T : class, new() =>
+        throw new NotSupportedException($"Config watching is unavailable for {ConfigPath}.");
 }
 
 internal sealed class StoredConfigContext(string path) : ShiroBot.SDK.Config.IConfigContext

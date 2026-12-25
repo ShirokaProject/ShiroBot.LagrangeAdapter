@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.30")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.31")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.30",
+    Version = "0.1.31",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -82,6 +82,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         cancellationToken.ThrowIfCancellationRequested();
         config.Validate(requireSignServer: false);
         CurrentConfigValue = config;
+        _eventService.ReportSelfMessage = config.ReportSelfMessage;
         Config.Save(config);
         return Task.CompletedTask;
     }
@@ -127,6 +128,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             var config = LoadAdapterConfig(Config);
             config.Validate(requireSignServer: false);
             CurrentConfigValue = config;
+            _eventService.ReportSelfMessage = config.ReportSelfMessage;
             Config.Save(config);
             var needsSignServer = string.IsNullOrWhiteSpace(config.SignServer) &&
                 (config.FetchAppInfo ||
@@ -230,6 +232,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         botConfig.SignProvider = _signProvider;
         Directory.CreateDirectory(dataDir);
         _storageLease = LagrangeStorage.Acquire(dataDir);
+        try
+        {
         var saved = LagrangeStorage.ReadSession(Config);
         var keystore = fresh
             ? LagrangeConnectionOptions.CreateFreshKeystore(previous ?? saved)
@@ -325,8 +329,15 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 }, _loginCancellation.Token, isIpad: protocol == Protocols.IPad, isMac: protocol == Protocols.MacOs);
         }
         RegisterLifecycleEvents(context, dataDir, config);
+        _eventService.ReportSelfMessage = config.ReportSelfMessage;
         _eventService.Attach(_session);
         return ignoredMismatchedSession;
+        }
+        catch
+        {
+            await ClearConnectionAsync();
+            throw;
+        }
     }
 
     private async Task LoginAsync(LagrangeAdapterConfig config, bool qr, CancellationToken token)
@@ -582,7 +593,12 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         // Retire the context before clearing state so queued events cannot repopulate it.
         var context = _services.ActiveContext;
         _services.ActiveContext = null;
-        if (_tokenRelay is { } relay) { await relay.DisposeAsync(); _tokenRelay = null; }
+        if (_tokenRelay is { } relay)
+        {
+            _tokenRelay = null;
+            try { await relay.DisposeAsync(); }
+            catch (Exception ex) { Logger?.Warning($"释放签名配置 relay 失败: {ex.Message}"); }
+        }
         _session = null;
         _eventService.Detach();
         await _keystoreWrite.WaitAsync();
@@ -593,8 +609,11 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             _loginError = null;
             ClearVerification();
             _loginStatus = "ready";
-            if (_storageLease is { } lease) await lease.DisposeAsync();
-            _storageLease = null;
+            if (_storageLease is { } lease)
+            {
+                _storageLease = null;
+                await lease.DisposeAsync();
+            }
         }
         finally
         {
@@ -608,7 +627,11 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         _qqFileApi = null;
         _qqSystemApi = null;
         _qqMessageApi = null;
-        if (context is not null) await context.DisposeAsync();
+        if (context is not null)
+        {
+            try { await context.DisposeAsync(); }
+            catch (Exception ex) { Logger?.Warning($"释放 BotContext 失败: {ex.Message}"); }
+        }
         (_signProvider as IDisposable)?.Dispose();
         _signProvider = null;
         _musicCardSigner?.Dispose();
@@ -881,6 +904,11 @@ public sealed class LagrangeAdapterConfig
         GroupOrder = 40, Order = 50, Type = "select",
         Options = ["Trace", "Debug", "Information", "Warning", "Error", "Critical"])]
     public string LogLevel { get; set; } = "Information";
+
+    /// <summary>是否向宿主上报机器人自身发送的消息事件；默认关闭，避免插件重复响应自身消息。</summary>
+    [ConfigField("开启后向宿主上报机器人自身发送的消息事件；默认关闭，避免插件重复响应自身消息。", Label = "上报自身消息", Group = "event",
+        GroupLabel = "消息与事件", GroupOrder = 45, Order = 10)]
+    public bool ReportSelfMessage { get; set; } = false;
 
     [ConfigField("媒体上传并发数；上传不稳定时可改为 1。", Label = "上传并发数", Group = "upload", GroupLabel = "媒体上传", GroupOrder = 50,
         Order = 20, Min = 1)]

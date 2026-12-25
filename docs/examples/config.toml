@@ -40,5 +40,7 @@ use_ipv6_network = false
 get_optimum_server = true
 # Trace / Debug / Information / Warning / Error / Critical
 log_level = "Information"
+# 开启后向宿主上报机器人自身发送的消息事件；默认关闭，避免插件重复响应自身消息。
+report_self_message = false
 # 上传分块固定为 1 MiB。并发数量至少为 1。
 highway_concurrent = 4

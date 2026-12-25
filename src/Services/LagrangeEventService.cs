@@ -13,6 +13,13 @@ namespace ShiroBot.LagrangeAdapter.Services;
 internal sealed class LagrangeEventService : IEventService
 {
     private LagrangeSession? _session;
+    private volatile bool _reportSelfMessage;
+
+    internal bool ReportSelfMessage
+    {
+        get => _reportSelfMessage;
+        set => _reportSelfMessage = value;
+    }
 
     public event Func<BotEvent, Task>? EventReceived;
 
@@ -184,8 +191,12 @@ internal sealed class LagrangeEventService : IEventService
     private async Task OnMessageAsync(BotMessageEvent e, LagrangeSession session)
     {
         session.CachePushedMessage(e.Message);
-        await PublishAsync(LagrangeMapper.ToMessageEvent(e.Message, _session?.ActiveContext?.BotUin.ToString()))
-            .ConfigureAwait(false);
+        var active = _session?.ActiveContext;
+        var selfUin = active?.BotUin ?? 0;
+        var selfId = active?.BotUin.ToString();
+        if (_reportSelfMessage || selfUin == 0 || e.Message.Contact.Uin != selfUin)
+            await PublishAsync(LagrangeMapper.ToMessageEvent(e.Message, selfId))
+                .ConfigureAwait(false);
         foreach (var file in e.Message.Entities.OfType<PrivateFileEntity>())
             await PublishAsync(PrivateFileNotice(e.Message, file, SelfUin().ToString()));
         if (e.Message.Contact is BotGroupMember member)
@@ -194,12 +205,12 @@ internal sealed class LagrangeEventService : IEventService
                 await PublishAsync(new PlatformEvent
                 {
                     Platform = LagrangeMapper.PlatformId,
-                    SelfId = _session?.ActiveContext?.BotUin.ToString(),
+                    SelfId = selfId,
                     Kind = QEventKinds.GroupFileUpload,
                     Channel = GroupChannel(member.Group.GroupUin),
                     Raw = new QGroupFileUpload
                     {
-                        SelfId = _session?.ActiveContext?.BotUin.ToString(),
+                        SelfId = selfId,
                         Time = DateTimeOffset.FromUnixTimeSeconds(e.Message.Time),
                         GroupId = member.Group.GroupUin.ToString(),
                         UserId = member.Uin.ToString(),

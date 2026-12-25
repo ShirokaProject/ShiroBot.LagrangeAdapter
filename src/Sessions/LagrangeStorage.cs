@@ -33,13 +33,30 @@ internal static class LagrangeStorage
     // keeps it on ConfigContext; tests and newer hosts may expose a public InstanceId property.
     private static string? ResolveInstanceId(IConfigContext context)
     {
-        var type = context.GetType();
-        var value = type.GetProperty("InstanceId", BindingFlags.Instance | BindingFlags.Public)?.GetValue(context)
-                    ?? type.GetField("_instanceId", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(context);
-        if (value is not string { Length: > 0 } id || id is "." or ".." || id.StartsWith('.') ||
-            id.Length > 64 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '.' and not '-' and not '_'))
+        object? value = null;
+        for (var type = context.GetType(); type is not null && value is null; type = type.BaseType)
+        {
+            value = type.GetProperty("InstanceId", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)?.GetValue(context)
+                    ?? type.GetField("_instanceId", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)?.GetValue(context);
+        }
+        if (value is not string { Length: > 0 } id || id is "." or ".." || id.StartsWith('.') || id.EndsWith('.') ||
+            id.Length > 64 || id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '.' and not '-' and not '_') ||
+            IsWindowsReservedName(id))
             return null;
         return id;
+    }
+
+    private static bool IsWindowsReservedName(string id)
+    {
+        var stem = id.IndexOf('.') is var dot && dot >= 0 ? id[..dot] : id;
+        return stem.Equals("CON", StringComparison.OrdinalIgnoreCase)
+               || stem.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+               || stem.Equals("AUX", StringComparison.OrdinalIgnoreCase)
+               || stem.Equals("NUL", StringComparison.OrdinalIgnoreCase)
+               || (stem.Length == 4
+                   && (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
+                       || stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
+                   && stem[3] is >= '1' and <= '9');
     }
 
     internal static FileStream Acquire(string dataDir)
@@ -47,8 +64,11 @@ internal static class LagrangeStorage
         Directory.CreateDirectory(dataDir);
         // Host shadow-copies package directories when another instance starts. Keep the lease
         // outside that tree so a running instance does not block its sibling's shadow copy.
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDir));
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+            normalized = normalized.ToUpperInvariant();
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(dataDir))));
+            System.Text.Encoding.UTF8.GetBytes(normalized)));
         var lockRoot = Path.Combine(Path.GetTempPath(), "ShiroBot", "lagrange-session-locks");
         Directory.CreateDirectory(lockRoot);
         try
