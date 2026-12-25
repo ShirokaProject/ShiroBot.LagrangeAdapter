@@ -14,6 +14,11 @@ Lagrange.Core V2 进程内 QQ 适配器，适用于 .NET 11 / ShiroBot SDK 1.0.6
 
 本版修复宿主沙箱中登录、短信和滑块按钮无法提交的问题，并支持输入框回车。Android 验证仅需 Ticket，也可直接粘贴结果 JSON；默认使用 https://ticket-helper.shiroka.org/，无需本机 helper 服务。Android 与 Mac 的设备配置 relay 使用现有签名地址的 SSE/HTTP 通道。
 
+## v0.1.33
+
+- 新增 `Linux 3.2.36-55173` 内置 AppInfo 预设与自动 O3 Token Relay：登录阶段不阻塞，支持无 token 直连（兼容 Yogurt/Milky 等第三方签名服），上线后在签名服支持 Relay 时自动通过 `SsoEstablishShareKey` / `SsoSecureAccess` 获取并续期 O3 `device_token`。
+- 修复陌生人/UID 查询偶发触发 OIDB 316（`one of uid/openid is invaild`）的问题，并新增可选的签名请求/响应日志开关（`log_sign_traffic`）。
+
 ## v0.1.32
 
 - 修复 PC/Mac/iPad 密码登录触发「新设备验证（`LOGIN_ERROR_NEW_DEVICE`）」时无限重试、验证链接不断跳转并触发 `150022040` 频繁操作风控的问题：修正 `Lagrange.Core` 中 `StrNtSuccToken` 判空取反错误，改用可取消的单并发异步轮询 `NewDeviceVerifyFlow`，验证失败或返回非 `OK` 时立即终止而不再重复拉取新链接。

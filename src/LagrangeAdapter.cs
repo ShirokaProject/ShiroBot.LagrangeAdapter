@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.32")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.33")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.32",
+    Version = "0.1.33",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -194,7 +194,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             using var client = new LagrangeSignClient(config, _loginCancellation.Token);
             client.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic || config.LogSignTraffic);
-            var endpoint = protocol is Protocols.IPad or Protocols.Harmony or Protocols.MacOs && config.AccountUin > 0
+            var endpoint = protocol is Protocols.IPad or Protocols.Harmony or Protocols.MacOs or Protocols.Linux && config.AccountUin > 0
                 ? $"appinfo?uin={config.AccountUin}"
                 : "appinfo";
             appInfo = await client.RequestAsync(endpoint);
@@ -298,6 +298,19 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         {
             LagrangeConnectionOptions.ApplyMacDevice(keystore, appInfo, config.DeviceName);
         }
+        else if (protocol == Protocols.Linux && LagrangeConnectionOptions.ExtractRemoteGuid(appInfo) is { } linuxRemoteGuid)
+        {
+            if (fresh || !LagrangeConnectionOptions.HasSession(keystore))
+                keystore.Guid = Convert.FromHexString(linuxRemoteGuid);
+            var remoteName = appInfo?.FirstOrDefault(x => x.Key.Equals("DeviceName", StringComparison.OrdinalIgnoreCase)).Value;
+            var remoteNameText = remoteName is JsonValue field && field.TryGetValue<string>(out var text) ? text : null;
+            if (!string.IsNullOrWhiteSpace(config.DeviceName))
+                keystore.DeviceName = config.DeviceName.Trim();
+            else if ((fresh || !LagrangeConnectionOptions.HasSession(keystore)) && !string.IsNullOrWhiteSpace(remoteNameText))
+                keystore.DeviceName = remoteNameText;
+            else if (!fresh)
+                keystore.DeviceName = LagrangeConnectionOptions.ResolveDeviceName(keystore.DeviceName);
+        }
         else if (!fresh)
         {
             keystore.DeviceName = string.IsNullOrWhiteSpace(config.DeviceName)
@@ -324,7 +337,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         _qqMessageApi = new LagrangeQqMessageApi(_session, _qqFileApi);
         _message = new LagrangeMessageService(_session, _qqMessageApi);
 
-        if (config.TokenRelayEnabled && (protocol is Protocols.MacOs or Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony) && Uri.TryCreate(config.SignServer, UriKind.Absolute, out var relayAddress) &&
+        if (config.TokenRelayEnabled && (protocol is Protocols.MacOs or Protocols.Linux or Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony) && Uri.TryCreate(config.SignServer, UriKind.Absolute, out var relayAddress) &&
             (relayAddress.Scheme == "https" || relayAddress.Scheme == "http" && relayAddress.IsLoopback))
         {
             _tokenRelay = new LagrangeTokenRelay(config, resolved.Qua,
@@ -332,7 +345,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 async (command, body, cancellation) => {
                     var result = await context.SendPacket(new Lagrange.Core.Common.Entity.BotSsoPacket(command, body)).AsTask().WaitAsync(cancellation);
                     return (result.RetCode, result.Data.ToArray());
-                }, _loginCancellation.Token, isIpad: protocol == Protocols.IPad, isMac: protocol == Protocols.MacOs);
+                }, _loginCancellation.Token, isIpad: protocol == Protocols.IPad, isMac: protocol == Protocols.MacOs, isLinux: protocol == Protocols.Linux);
         }
         RegisterLifecycleEvents(context, dataDir, config);
         _eventService.ReportSelfMessage = config.ReportSelfMessage;
@@ -903,7 +916,7 @@ public sealed class LagrangeAdapterConfig
     public bool AutoLogin { get; set; } = false;
 
     [ConfigField("选择内置版本会自动设置平台和 AppInfo；自定义时使用下面的平台、内联/文件或远端 AppInfo。签名服务地址仍需与版本匹配。", Label = "协议版本", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 5, Type = "select",
-        Options = ["Mac 7.0.3-54395", "Mac 7.0.5-55173", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "Harmony 9.2.71", "自定义"])]
+        Options = ["Mac 7.0.3-54395", "Mac 7.0.5-55173", "Linux 3.2.36-55173", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "Harmony 9.2.71", "自定义"])]
     public string AppInfoPreset { get; set; } = "自定义";
 
     internal string EffectiveProtocol => LagrangeAppInfoPresets.Protocol(AppInfoPreset) ?? Protocol;

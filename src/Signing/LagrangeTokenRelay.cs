@@ -16,6 +16,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
     private readonly string _qua;
     private readonly bool _isIpad;
     private readonly bool _isMac;
+    private readonly bool _isLinux;
     private readonly Func<Identity> _identity;
     private readonly Func<string, byte[], CancellationToken, Task<(int Code, byte[] Body)>> _send;
     private readonly CancellationTokenSource _stopping;
@@ -24,12 +25,12 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal LagrangeTokenRelay(LagrangeAdapterConfig config, string qua, Func<Identity> identity,
         Func<string, byte[], CancellationToken, Task<(int, byte[])>> send, CancellationToken stopping,
-        HttpMessageHandler? handler = null, bool isIpad = false, bool isMac = false)
+        HttpMessageHandler? handler = null, bool isIpad = false, bool isMac = false, bool isLinux = false)
     {
         _base = new Uri(config.SignServer!.TrimEnd('/') + "/");
         if (_base.Scheme != "https" && !(_base.Scheme == "http" && _base.IsLoopback))
             throw new ArgumentException("Relay requires HTTPS; HTTP is allowed only for loopback tests.");
-        _qua = qua; _isIpad = isIpad; _isMac = isMac; _identity = identity; _send = send;
+        _qua = qua; _isIpad = isIpad; _isMac = isMac; _isLinux = isLinux; _identity = identity; _send = send;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         _http = new HttpClient(handler ?? new HttpClientHandler {
             AllowAutoRedirect = false, UseProxy = true,
@@ -74,7 +75,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
                     if (client is null || registered != identity)
                     {
                         var uinText = identity.Uin.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                        object registerPayload = _isIpad || _isMac
+                        object registerPayload = _isIpad || _isMac || _isLinux
                             ? new { uin = uinText, guid = identity.Guid, qua = _qua }
                             : new
                             {
@@ -97,7 +98,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
                     }
                     using var session = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                     session.CancelAfter(TimeSpan.FromSeconds(40));
-                    var eventsPath = _isIpad || _isMac
+                    var eventsPath = _isIpad || _isMac || _isLinux
                         ? $"relay/events?client={client}&uin={identity.Uin.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
                         : "relay/events?client=" + client;
                     using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, eventsPath));
@@ -129,7 +130,7 @@ internal sealed class LagrangeTokenRelay : IAsyncDisposable
                         else if (line.StartsWith("data:", StringComparison.Ordinal)) data.Append(line[5..].TrimStart());
                     }
                     failures = 0;
-                    if (_isMac && !receivedTask)
+                    if ((_isMac || _isLinux) && !receivedTask)
                         await Task.Delay(TimeSpan.FromSeconds(15), _stopping.Token);
                 }
                 catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { break; }
