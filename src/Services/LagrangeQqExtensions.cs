@@ -65,7 +65,7 @@ internal sealed class LagrangeQqFriendApi(LagrangeSession session) : IQFriendApi
         var context = session.Context;
         var target = LagrangeMapper.ParseId(userId, nameof(userId));
         if (context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.AndroidWatch
-            or Protocols.IPad or Protocols.Harmony)
+            or Protocols.IPad or Protocols.IPhone or Protocols.Harmony)
         {
             var friends = await context.FetchFriends().WaitAsync(cancellationToken);
             var isFriend = friends.Any(friend => friend.Uin == target);
@@ -726,10 +726,10 @@ internal sealed class LagrangeQqSystemApi(LagrangeSession session) : IQSystemApi
             QqProtocolType = context.Config.Protocol switch
             {
                 Protocols.AndroidPhone => "android_phone", Protocols.AndroidPad => "android_pad",
-                Protocols.IPad => "ipad", Protocols.Harmony => "harmony",
+                Protocols.IPad => "ipad", Protocols.IPhone => "iphone", Protocols.Harmony => "harmony",
                 Protocols.MacOs => "macos", _ => context.Config.Protocol.ToString().ToLowerInvariant()
             },
-            QqProtocolVersion = context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony ? context.AppInfo.PtVersion : context.AppInfo.CurrentVersion
+            QqProtocolVersion = context.Config.Protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony ? context.AppInfo.PtVersion : context.AppInfo.CurrentVersion
         });
     }
 

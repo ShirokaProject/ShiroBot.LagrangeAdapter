@@ -106,11 +106,11 @@ internal sealed class LagrangeWebTickets(BotContext context, HttpClient? loginCl
 
     private static string TicketDomain(string domain) => domain == "cgi.connect.qq.com" ? "connect.qq.com" : domain;
 
-    private bool IsIPad => context.Config.Protocol == Protocols.IPad ||
+    private bool IsIPad => context.Config.Protocol is Protocols.IPad or Protocols.IPhone ||
         context.AppInfo.Os?.ToLowerInvariant() is "ipad" or "ipados" or "ios";
 
     private static bool IsMobile(BotContext bot) =>
-        (bot.Config.Protocol & (Protocols.Android | Protocols.IPad | Protocols.Harmony)) != 0 ||
+        (bot.Config.Protocol & (Protocols.Android | Protocols.IPad | Protocols.IPhone | Protocols.Harmony)) != 0 ||
         bot.AppInfo.Os?.ToLowerInvariant() is "ipad" or "ipados" or "ios";
 
     private static async Task<string> FetchClientKeyAsync(BotContext bot, CancellationToken token)

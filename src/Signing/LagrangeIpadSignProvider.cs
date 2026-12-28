@@ -10,9 +10,16 @@ internal static class IpadDeviceCatalog
         model is not null && Regex.IsMatch(model, "^iPad[0-9]+,[0-9]+$", RegexOptions.NonBacktracking)
             ? "iPad " + model["iPad".Length..]
             : "iPad";
+
+    internal static string DeriveAppleDeviceName(Protocols protocol, string? model) =>
+        protocol == Protocols.IPhone
+            ? (model is not null && Regex.IsMatch(model, "^iPhone[0-9]+,[0-9]+$", RegexOptions.NonBacktracking)
+                ? "iPhone " + model["iPhone".Length..]
+                : "iPhone")
+            : DeriveDeviceName(model);
 }
 
-/// <summary>iPad /sign (4-field), /energy (2-field) and /attach (2-field) signing provider.</summary>
+/// <summary>iPad / iPhone /sign (4-field), /energy (2-field) and /attach (2-field) signing provider.</summary>
 internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDisposable, ISignTrafficLoggable
 {
     private readonly LagrangeSignClient _client;
@@ -30,7 +37,10 @@ internal sealed class LagrangeIpadSignProvider : AndroidBotSignProvider, IDispos
         _client = new LagrangeSignClient(options, stopping, handler);
     }
 
-    public override bool IsWhiteListCommand(string cmd) => LagrangeIpadSignCommands.WhiteList.Contains(cmd);
+    public override bool IsWhiteListCommand(string cmd) =>
+        LagrangeIpadSignCommands.WhiteList.Contains(cmd) ||
+        (Context?.AppInfo?.PtVersion?.StartsWith("9.5.", StringComparison.Ordinal) == true &&
+         LagrangeIpadSignCommands.Extra950WhiteList.Contains(cmd));
 
     private long ResolveAndVerifyIdentity(long uin)
     {

@@ -107,8 +107,12 @@ if (args is ["--export-appinfo", var output])
 foreach (var (preset, protocol, qua, appId, subId) in new[] {
     ("Mac 7.0.3-54395", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.3_54395_GW_B", 1600001602L, 537403747L),
     ("Mac 7.0.5-55173", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.5_55173_GW_B", 1600001602L, 537404830L),
+    ("Linux 3.2.36-55173", Lagrange.Core.Common.Protocols.Linux, "V1_LNX_NQ_3.2.36_55173_GW_B", 1600001615L, 537404088L),
+    ("Linux 3.2.36-55723", Lagrange.Core.Common.Protocols.Linux, "V1_LNX_NQ_3.2.36_55723_GW_B", 1600001615L, 537410844L),
     ("AndroidPad 9.3.80-16750", Lagrange.Core.Common.Protocols.AndroidPad, "V1_AND_SQ_9.3.80_16750_YYB_D", 16L, 537400153L),
     ("iPad 9.3.86", Lagrange.Core.Common.Protocols.IPad, "V1_IPH_SQ_9.3.86_1_APP_A", 16L, 537401682L),
+    ("iPad 9.5.0", Lagrange.Core.Common.Protocols.IPad, "V1_IPH_SQ_9.5.0_1_APP_A", 16L, 537412130L),
+    ("iPhone 9.5.0", Lagrange.Core.Common.Protocols.IPhone, "V1_IPH_SQ_9.5.0_1_APP_A", 16L, 537412119L),
     ("Harmony 9.2.71", Lagrange.Core.Common.Protocols.Harmony, "", 16L, 537390531L)
 })
 {

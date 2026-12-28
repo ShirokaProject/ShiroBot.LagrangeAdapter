@@ -588,4 +588,18 @@ internal static class LagrangeIpadSignCommands
             "wtlogin_device.tran_sim_emp",
         },
         StringComparer.Ordinal);
+
+    internal static readonly FrozenSet<string> Extra950WhiteList = FrozenSet.ToFrozenSet(
+        new[]
+        {
+            "OidbSvcTrpcTcp.0x970b_0",
+            "OidbSvcTrpcTcp.0x970c_0",
+            "OidbSvcTrpcTcp.0x9eb1_0",
+            "OidbSvcTrpcTcp.0x9f04_0",
+            "OidbSvcTrpcTcp.0x9f05_0",
+            "OidbSvcTrpcTcp.0x9f06_0",
+            "OidbSvcTrpcTcp.0x9f4e_0",
+            "OidbSvcTrpcTcp.0x9f4f_0",
+        },
+        StringComparer.Ordinal);
 }

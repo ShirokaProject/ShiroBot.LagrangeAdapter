@@ -62,7 +62,7 @@ internal static class LagrangeConnectionOptions
                 x.Equals("ApkSignatureMd5", StringComparison.OrdinalIgnoreCase));
             if (signatureKey is not null && modern[signatureKey] is JsonArray signature)
             {
-                if (signature.Count != 16 && !(protocol is Protocols.IPad or Protocols.Harmony && signature.Count == 0))
+                if (signature.Count != 16 && !(protocol is Protocols.IPad or Protocols.IPhone or Protocols.Harmony && signature.Count == 0))
                     throw new InvalidDataException("AppInfo.ApkSignatureMd5 必须为 16 字节。");
                 var bytes = new byte[signature.Count];
                 for (var i = 0; i < bytes.Length; i++)
@@ -115,6 +115,7 @@ internal static class LagrangeConnectionOptions
             Protocols.Windows => os is not ("windows" or "win"),
             Protocols.AndroidPhone or Protocols.AndroidPad => os != "android",
             Protocols.IPad => os is not ("ipados" or "ipad" or "ios"),
+            Protocols.IPhone => os is not ("ios" or "iphone"),
             Protocols.Harmony => os is not ("harmony" or "harmonyos" or "ohos"),
             _ => false
         };
