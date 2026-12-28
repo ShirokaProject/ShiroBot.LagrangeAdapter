@@ -218,6 +218,34 @@ if (selfConfig.ReportSelfMessage)
 var reportSelfProp = typeof(LagrangeAdapterConfig).GetProperty(nameof(LagrangeAdapterConfig.ReportSelfMessage))!;
 if (reportSelfProp.GetCustomAttribute<ShiroBot.SDK.Config.ConfigFieldAttribute>()?.Label != "上报自身消息")
     throw new Exception("ReportSelfMessage dashboard label mismatch.");
+using (var liveBot = Lagrange.Core.Common.Interface.BotFactory.Create(new Lagrange.Core.Common.BotConfig()))
+{
+    var live = new LagrangeAdapter { Config = new StoredConfigContext("unused.toml") };
+    const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+    var liveSession = (LagrangeSession)typeof(LagrangeAdapter).GetField("_services", fields)!.GetValue(live)!;
+    liveSession.ActiveContext = liveBot;
+    typeof(LagrangeAdapter).GetField("_started", fields)!.SetValue(live, true);
+    ShiroBot.SDK.Config.IConfigurableAdapter configurable = live;
+    var updated = new LagrangeAdapterConfig
+    {
+        LogLevel = "Debug", LogSignTraffic = true, ReportSelfMessage = true,
+        ConsoleQrCode = false, AutoReconnect = false, AutoReLogin = false, AutoLogin = true
+    };
+    await configurable.ApplyConfigAsync(updated);
+    if (configurable.ApplyMode != ShiroBot.SDK.Config.ConfigApplyMode.Live ||
+        liveSession.ActiveContext != liveBot || liveBot.Config.LogLevel.ToString() != "Debug" ||
+        liveBot.Config.AutoReconnect || liveBot.Config.AutoReLogin || live.CurrentConfigValue != updated ||
+        !((ShiroBot.LagrangeAdapter.Services.LagrangeEventService)live.Event).ReportSelfMessage)
+        throw new Exception("Live settings must update the running session in place.");
+    await configurable.ApplyConfigAsync(selfConfig);
+    if (liveSession.ActiveContext != liveBot || !liveBot.Config.AutoReconnect ||
+        ((ShiroBot.LagrangeAdapter.Services.LagrangeEventService)live.Event).ReportSelfMessage)
+        throw new Exception("Reverting live settings must preserve the session.");
+    if (!new LagrangeAdapterConfig { SignToken = "changed" }.RequiresNewConnection(selfConfig) ||
+        !new LagrangeAdapterConfig { HighwayConcurrent = 8 }.RequiresNewConnection(selfConfig) ||
+        !new LagrangeAdapterConfig { Uin = "12345" }.RequiresNewConnection(selfConfig))
+        throw new Exception("Connection settings must trigger a rebuild.");
+}
 var selfBotKeystore = Lagrange.Core.Common.BotKeystore.CreateEmpty();
 selfBotKeystore.Uin = 10001;
 using (var selfBot = Lagrange.Core.Common.Interface.BotFactory.Create(new Lagrange.Core.Common.BotConfig(), selfBotKeystore))

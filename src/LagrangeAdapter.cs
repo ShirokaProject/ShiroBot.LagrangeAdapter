@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.34")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.35")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.34",
+    Version = "0.1.35",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -50,8 +50,13 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private LagrangeQqSystemApi? _qqSystemApi;
     private LagrangeQqMessageApi? _qqMessageApi;
 
-    public LagrangeAdapterConfig CurrentConfigValue { get; private set; } = new();
-    public ConfigApplyMode ApplyMode => ConfigApplyMode.RestartComponent;
+    private volatile LagrangeAdapterConfig _currentConfig = new();
+    public LagrangeAdapterConfig CurrentConfigValue
+    {
+        get => _currentConfig;
+        private set => _currentConfig = value;
+    }
+    public ConfigApplyMode ApplyMode => ConfigApplyMode.Live;
 
     public async Task<object> InitializeConfigAsync(IConfigContext context,
         CancellationToken cancellationToken = default)
@@ -87,9 +92,47 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         return Task.CompletedTask;
     }
 
-    public Task OnConfigChangedAsync(LagrangeAdapterConfig previous, LagrangeAdapterConfig current,
-        CancellationToken cancellationToken) =>
-        OnConfigLoadedAsync(current, cancellationToken);
+    public async Task OnConfigChangedAsync(LagrangeAdapterConfig previous, LagrangeAdapterConfig current,
+        CancellationToken cancellationToken)
+    {
+        await _lifecycle.WaitAsync(cancellationToken);
+        try
+        {
+            previous = CurrentConfigValue;
+            current.Validate(requireSignServer: false);
+            if (!_started || (!current.RequiresNewConnection(previous) &&
+                !(current.AutoLogin && !previous.AutoLogin && _services.ActiveContext is null)))
+            {
+                if (_services.ActiveContext is { } context)
+                {
+                    context.Config.LogLevel = Enum.Parse<LogLevel>(current.LogLevel, true);
+                    context.Config.AutoReconnect = current.AutoReconnect;
+                    context.Config.AutoReLogin = current.AutoReLogin;
+                }
+                CurrentConfigValue = current;
+                _eventService.ReportSelfMessage = current.ReportSelfMessage;
+                return;
+            }
+
+            if (current.AutoLogin) current.Validate();
+            await ClearConnectionAsync(StopTimeout);
+            try
+            {
+                await StartConnectionAsync(current);
+            }
+            catch
+            {
+                await ClearConnectionAsync(StopTimeout);
+                Config.Save(previous);
+                await StartConnectionAsync(previous);
+                throw;
+            }
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
 
     public IPluginLifetime Lifetime { get; set; } = null!;
 
@@ -127,48 +170,10 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             if (_started) throw new InvalidOperationException("适配器已经启动。");
             var config = LoadAdapterConfig(Config);
             config.Validate(requireSignServer: false);
-            CurrentConfigValue = config;
-            _eventService.ReportSelfMessage = config.ReportSelfMessage;
             Config.Save(config);
-            var needsSignServer = string.IsNullOrWhiteSpace(config.SignServer) &&
-                (config.FetchAppInfo ||
-                 (Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var pendingProtocol) &&
-                  pendingProtocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony));
-            if (needsSignServer && !config.AutoLogin)
-            {
-                _started = true;
-                Lifetime.Defer(() => new ValueTask(StopAsync()));
-                _loginStatus = "ready";
-                _loginError = $"{config.EffectiveProtocol} 协议需要填写与 AppInfo 对应的签名服务地址。";
-                Logger.Warning($"Lagrange 实例尚未填写签名服务地址（协议: {config.EffectiveProtocol}），请在「签名服务」填写后再登录。");
-                return;
-            }
-            config.Validate();
-            var ignoredMismatchedSession = await InitializeConnectionAsync(config, false);
+            await StartConnectionAsync(config);
             _started = true;
             Lifetime.Defer(() => new ValueTask(StopAsync()));
-            if (ignoredMismatchedSession)
-            {
-                _loginStatus = "ready";
-                _loginError = $"{config.EffectiveProtocol} 旧会话 GUID 与当前签名设备不一致，已准备新设备，请重新登录。";
-            }
-            else if (config.AutoLogin)
-            {
-                var stopping = _loginCancellation!.Token;
-                _loginStatus = "logging_in";
-                _loginTask = Lifetime.Run(async _ =>
-                {
-                    try { await LoginAsync(config, false, stopping); }
-                    catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
-                    catch (Exception ex)
-                    {
-                        _loginStatus = "failed";
-                        _loginError = DescribeLoginFailure(ex, config);
-                        Logger.Error($"自动登录失败: {_loginError}");
-                    }
-                });
-            }
-            else Logger.Info("Lagrange 已准备就绪，请通过 QQ 登录页面登录。");
         }
         catch
         {
@@ -179,6 +184,54 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         finally
         {
             _lifecycle.Release();
+        }
+    }
+
+    private async Task StartConnectionAsync(LagrangeAdapterConfig config)
+    {
+        CurrentConfigValue = config;
+        _eventService.ReportSelfMessage = config.ReportSelfMessage;
+        var needsSignServer = string.IsNullOrWhiteSpace(config.SignServer) &&
+            (config.FetchAppInfo ||
+             (Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var pendingProtocol) &&
+              pendingProtocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony));
+        if (!config.AutoLogin)
+        {
+            _loginStatus = "ready";
+            if (needsSignServer)
+            {
+                _loginError = $"{config.EffectiveProtocol} 协议需要填写与 AppInfo 对应的签名服务地址。";
+                Logger.Warning($"Lagrange 实例尚未填写签名服务地址（协议: {config.EffectiveProtocol}），请在「签名服务」填写后再登录。");
+            }
+            else
+            {
+                _loginError = null;
+                Logger.Info("Lagrange 已准备就绪，请通过 QQ 登录页面登录（签名与会话将在登录时校验）。");
+            }
+            return;
+        }
+        config.Validate();
+        var ignoredMismatchedSession = await InitializeConnectionAsync(config, false);
+        if (ignoredMismatchedSession)
+        {
+            _loginStatus = "ready";
+            _loginError = $"{config.EffectiveProtocol} 旧会话 GUID 与当前签名设备不一致，已准备新设备，请重新登录。";
+        }
+        else
+        {
+            var stopping = _loginCancellation!.Token;
+            _loginStatus = "logging_in";
+            _loginTask = Lifetime.Run(async _ =>
+            {
+                try { await LoginAsync(config, false, stopping); }
+                catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    _loginStatus = "failed";
+                    _loginError = DescribeLoginFailure(ex, config);
+                    Logger.Error($"自动登录失败: {_loginError}");
+                }
+            });
         }
     }
 
@@ -193,7 +246,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         if (config.FetchAppInfo)
         {
             using var client = new LagrangeSignClient(config, _loginCancellation.Token);
-            client.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic || config.LogSignTraffic);
+            client.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic);
             var endpoint = protocol is Protocols.IPad or Protocols.IPhone or Protocols.Harmony or Protocols.MacOs or Protocols.Linux && config.AccountUin > 0
                 ? $"appinfo?uin={config.AccountUin}"
                 : "appinfo";
@@ -775,7 +828,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 _loginError = null;
                 _loginStatus = "waiting_scan";
                 _qrReady?.TrySetResult(pngPath);
-                if (config.ConsoleQrCode)
+                if (CurrentConfigValue.ConsoleQrCode)
                 {
                     try
                     {
@@ -1051,6 +1104,16 @@ public sealed class LagrangeAdapterConfig
             (!string.IsNullOrWhiteSpace(SignToken) || !string.IsNullOrWhiteSpace(SignProxyUrl)))
             throw new ArgumentException("设置签名 Token 或代理前，请先填写 SignServer。");
     }
+
+    internal bool RequiresNewConnection(LagrangeAdapterConfig old) =>
+        AccountUin != old.AccountUin || DeviceName != old.DeviceName ||
+        EffectiveProtocol != old.EffectiveProtocol || AppInfoPreset != old.AppInfoPreset ||
+        AppInfo != old.AppInfo || AppInfoPath != old.AppInfoPath || FetchAppInfo != old.FetchAppInfo ||
+        SignServer != old.SignServer || SignToken != old.SignToken || SignProxyUrl != old.SignProxyUrl ||
+        SignTimeoutSeconds != old.SignTimeoutSeconds || TokenRelayEnabled != old.TokenRelayEnabled ||
+        MusicSignServer != old.MusicSignServer || MusicSignToken != old.MusicSignToken ||
+        UseIpv6Network != old.UseIpv6Network || GetOptimumServer != old.GetOptimumServer ||
+        HighwayConcurrent != old.HighwayConcurrent;
 
     internal BotConfig CreateBotConfig(Protocols protocol) => new()
     {
