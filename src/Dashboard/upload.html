@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>上传链路</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f7f4;--card:#fff;--ink:#212d27;--hint:#606e66;--line:#dce4dd;--accent:#256048;--on:#fff;--soft:#e1f1e7;--warn:#ad3e28;font:14px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+@media(prefers-color-scheme:dark){:root{--bg:#171c19;--card:#212924;--ink:#e7eee9;--hint:#b5c3b9;--line:#3b4940;--accent:#a2dfbb;--on:#123a28;--soft:#2a4436;--warn:#ffad9d}}
+*{box-sizing:border-box}body{margin:0}main{max-width:960px;margin:auto;padding:24px}
+header,.row,footer,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:25px;letter-spacing:.04em}h2{font-size:18px}h3{font-size:14px}
+p,small,.muted{color:var(--hint);font-size:13px}p{margin:5px 0 16px}section{margin-top:18px;padding:22px;border:1px solid var(--line);border-radius:18px;background:var(--card)}
+button,input,select{font:inherit;color:inherit;accent-color:var(--accent)}button,select,input[type=text]{background:var(--card);border:1px solid var(--line);border-radius:9px;min-height:38px;padding:7px 14px}
+button{cursor:pointer;font-weight:550}button:hover:enabled{background:var(--soft);color:var(--accent)}button:disabled{opacity:.42;cursor:default}
+button.primary{background:var(--accent);color:var(--on);border-color:transparent}button.primary:hover:enabled{background:var(--accent);color:var(--on);filter:brightness(1.1)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.badge{display:inline-flex;align-items:center;gap:8px;background:var(--soft);color:var(--accent);border-radius:22px;padding:7px 13px;font-size:13px}
+.badge:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+.error{color:var(--warn)}.ok{color:var(--accent)}[hidden]{display:none!important}
+#routes{display:grid;gap:10px;grid-template-columns:1fr}
+.route{padding:12px;border:1px solid var(--line);border-radius:12px}
+.route h3{margin:0 3px 9px}.choice{display:flex;align-items:center;gap:3px;padding:5px 2px;border-top:1px solid var(--line);min-height:42px}
+.choice label{display:flex;gap:6px;align-items:center;flex:1;font-size:13px;cursor:pointer}
+.choice input{width:15px;height:15px;margin:0}
+.choice button{padding:0;min-width:25px;min-height:28px;border:0;font-size:16px;color:var(--accent)}
+.choice.off{color:var(--hint)}.choice.off label{opacity:.8}
+.rank{font-size:11px;color:var(--accent);background:var(--soft);border-radius:6px;padding:1px 5px}
+footer{margin-top:16px}.actions{gap:8px}.note{font-size:13px;color:var(--hint);margin-top:12px}
+.fields{display:grid;grid-template-columns:1fr 1.5fr 1fr 1fr;gap:12px;margin:14px 0}
+.fields label{display:grid;gap:5px;min-width:0}select,input[type=text]{width:100%;min-width:0}
+#tabs,#protocols{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#tabs button[aria-pressed=true],#protocols button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--soft)}
+#results{border-top:1px solid var(--line);padding-top:18px;margin-top:20px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:right;padding:10px 5px;border-bottom:1px solid var(--line)}th{font-size:12px;color:var(--hint);font-weight:500}th:first-child,td:first-child{text-align:left}
+td:first-child{font-weight:600}td:nth-child(5){max-width:130px;overflow-wrap:anywhere}
+#rows button{padding:5px 9px;min-height:30px;font-size:12px;white-space:nowrap;color:var(--accent)}
+#rows button:disabled{color:var(--hint)}
+@media(max-width:460px){td:first-child{max-width:68px;overflow-wrap:anywhere}td:nth-child(5){max-width:56px}#rows button{padding:4px}}
+meter{display:block;width:100%;height:8px;accent-color:var(--accent);margin-top:5px}
+#feedback:empty,#error:empty{display:none}#error{margin-top:10px}
+#tabs{margin-bottom:12px}
+.choice label{flex:0 0 180px;font-weight:550}
+.choice small{flex:1;margin:0 8px}
+.choice button{min-width:36px;border:1px solid var(--line)}
+.choice.off button{visibility:hidden}
+.route{padding:0 12px}.choice:first-child{border:0}
+@media(max-width:720px){.choice small{display:none}.choice label{flex:1}.fields{grid-template-columns:1fr 1fr}}
+@media(max-width:840px){main{padding:14px}section{padding:16px}}
+@media(max-width:540px){.fields{grid-template-columns:1fr 1fr}.fields label:nth-child(2){grid-area:auto}main{padding:10px}section{padding:12px}#routes{gap:7px}.route{padding:8px}.choice{gap:0}.choice button{min-width:32px}.rank{display:inline}th,td{font-size:12px;padding:9px 2px}#protocols button{padding:6px 10px}footer .actions{margin-left:auto}}
+@media(max-width:385px){#routes{grid-template-columns:1fr}.rank{display:inline}.choice button{min-width:34px}}
+#quicHelp{background:var(--soft);padding:14px;border-radius:12px;margin:12px 0;overflow-wrap:anywhere}
+#quicHelp p{margin:6px 0}
+#quicCommand{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);padding:10px;border-radius:8px;user-select:text;font-size:12px}
+#quicFallback summary{cursor:pointer;font-size:13px;color:var(--hint);padding:6px 0}
+</style></head>
+<body><main>
+<header><h1>上传链路</h1><span class="badge" id="account">读取实例中</span></header>
+<section>
+<div class="row"><h2>协议优先级</h2><button id="reset" disabled>恢复默认</button></div>
+<p>勾选可用协议，按 ↑ ↓ 调整顺序。上传失败时依次尝试下一条，每种媒体至少保留一条。</p>
+<div id="tabs" role="group" aria-label="媒体类型"></div><div id="routes"></div>
+<div class="note">普通私聊文件和群文件仅支持 Highway 系列。QUIC 需要 MsQuic 和 UDP 443。</div>
+<footer><span id="feedback" role="status"></span><div class="actions"><button id="undo" disabled>撤销修改</button><button id="save" class="primary" disabled>保存优先级</button></div></footer>
+</section>
+<section>
+<div class="row"><h2>上传测速</h2><button id="refresh">刷新状态</button></div>
+<p>每条链路使用独立样本，不触发备用协议。测试并发或流式上传时建议选 6 MiB。</p>
+<div id="quicHelp" hidden>
+<strong class="error" id="quicTitle"></strong>
+<p id="quicHint"></p>
+<pre id="quicCommand" hidden></pre>
+<details id="quicFallback" hidden>
+<summary>无法使用包管理器？备用安装（不推荐）</summary>
+<p id="quicWarning"></p>
+<button id="downloadMsQuic">一键下载安装 MsQuic</button>
+</details>
+<small id="quicProgress" role="status"></small>
+</div>
+<div id="protocols" role="group" aria-label="测速协议"></div>
+<div class="fields">
+<label>发送到<select id="kind"><option value="user">QQ 用户</option><option value="group">群聊</option></select></label>
+<label><span id="targetLabel">QQ 号</span><input type="text" id="target" maxlength="19" inputmode="numeric" autocomplete="off" placeholder="请输入 QQ 号"></label>
+<label>样本类型<select id="sample"><option value="image">图片</option><option value="voice">语音</option><option value="video">视频</option><option value="cover">视频封面</option><option value="file">普通文件</option></select></label>
+<label>样本大小<select id="size"><option value="64">约 64 KiB</option><option value="1024" selected>约 1 MiB</option><option value="3072">约 3 MiB</option><option value="6144">约 6 MiB</option></select></label>
+<label>测速模式<select id="testMode"><option value="cold">冷连接</option><option value="warm">预热后测速</option><option value="repeat3">连续 3 次（冷连接）</option><option value="repeat5">连续 5 次（冷连接）</option></select></label>
+<label id="customField" hidden>自定义大小（MiB）<input id="custom" type="text" inputmode="decimal" value="20" maxlength="10" placeholder="0.0625 – 1024"></label>
+</div>
+<div id="modeNote" class="note"></div>
+<div id="sampleNote" class="note"></div>
+<footer><small id="preview"></small><div class="actions"><button id="stop" hidden>停止测速</button><button class="primary" id="start" disabled>开始测速</button></div></footer>
+<div id="error" role="alert" class="error"></div>
+<div id="results">
+<div class="row"><h3 id="title">测速结果</h3><small id="detail"></small></div>
+
+<table><thead><tr><th>协议</th><th>传输 / 综合<br>MiB/s</th><th>准备 / 传输<br>ms</th><th>总耗时<br>ms</th><th>状态</th><th>操作</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="note">首包准备含初次建连、排队和封包，不含单列的预热。传输从首次写入正文到上传确认，含后续重连、并发建连与重试。综合速度按整个上传阶段计算，含准备和预热。总耗时还含 QQ 协商和消息提交。秒传不计速度。</div>
+</div>
+</section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const names={highway:'Highway HTTP',http512:'HTTP 512 KiB',parallel:'HTTP 并发',tcp:'Highway TCP',flash:'闪传',quic:'QUIC'};
+const hints={highway:'1 MiB 分片，逐片等待确认',http512:'512 KiB 小分片，顺序发送',parallel:'首尾单独发送，中间分片并发上传',tcp:'复用 TCP 连接，连续发送并跟踪分片确认',flash:'通过闪传接口上传媒体分片',quic:'通过 MsQuic 使用 HTTP/3'};
+const types={image:'图片',voice:'语音',video:'视频',cover:'视频封面',file:'普通文件'};
+let active='image';
+const all=Object.keys(names);
+const available=kind=>kind==='file'?all.filter(p=>!['flash','quic'].includes(p)):all;
+const candidates=()=>available($('sample').value);
+let state, routes={}, selected='all', pending=false, timer, dirty=false, seq=0;
+function element(tag,text,cls){
+ const node=document.createElement(tag);
+ if(text!==undefined)node.textContent=text;
+ if(cls)node.className=cls;
+ return node;
+}
+function renderRoutes(){
+ $('tabs').replaceChildren();$('routes').replaceChildren();
+ for(const [key,title] of Object.entries(types)){
+  const tab=element('button',title);tab.setAttribute('aria-pressed',String(active===key));
+  tab.onclick=()=>{active=key;renderRoutes()};$('tabs').append(tab);
+  if(active!==key)continue;
+  const panel=element('div',undefined,'route'), list=routes[key];
+  for(const protocol of [...list,...available(key).filter(p=>!list.includes(p))]){
+   const rank=list.indexOf(protocol), on=rank!==-1;
+   const row=element('div',undefined,on?'choice':'choice off'),label=element('label');
+   const box=element('input');box.type='checkbox';box.checked=on;
+   box.disabled=pending||(on&&list.length===1);
+   box.setAttribute('aria-label',title+' '+names[protocol]);
+   box.onchange=()=>{if(on)list.splice(rank,1);else list.push(protocol);changed()};
+   label.append(box,document.createTextNode(names[protocol]));row.append(label,element('small',hints[protocol]));
+   if(on){
+    row.append(element('span',rank+1,'rank'));
+    for(const step of [-1,1]){
+     const move=element('button',step<0?'↑':'↓');
+     move.title=(step<0?'上移':'下移')+title+' '+names[protocol];
+     move.setAttribute('aria-label',move.title);
+     move.disabled=pending||rank+step<0||rank+step>=list.length;
+     move.onclick=()=>{list.splice(rank,1);list.splice(rank+step,0,protocol);changed()};
+     row.append(move);
+    }
+   }
+   panel.append(row);
+  }
+  $('routes').append(panel);
+ }
+ $('reset').disabled=pending;
+ $('save').disabled=$('undo').disabled=pending||!dirty;
+}
+function loadRoutes(s){
+ for(const key of Object.keys(types))routes[key]=s[key].split(',');
+ dirty=false;renderRoutes();
+}
+function changed(){
+ dirty=Object.keys(types).some(k=>routes[k].join(',')!==state[k]);
+ $('feedback').textContent=dirty?'有未保存的修改':'';renderRoutes();
+}
+const sizeKiB=()=>$('size').value==='custom'?Math.round(Number($('custom').value)*1024):Number($('size').value);
+const formatSize=k=>k<1024?k+' KiB':Number((k/1024).toFixed(3))+' MiB';
+function sizes(){
+ const large=['video','file'].includes($('sample').value), size=$('size');
+ if(!large&&(!size.value||size.value==='custom'||Number(size.value)>6144))size.value='1024';
+ for(const option of [...size.options].slice(4))option.remove();
+ if(large){
+  for(const mib of [10,16,32,50,64,100,128,256,512,1024])size.add(new Option(mib+' MiB',String(mib*1024)));
+  size.add(new Option('自定义…','custom'));
+ }
+}
+function controls(){
+ const running=!!state?.running, lock=running||pending;
+ const target=$('target').value.trim(), group=$('kind').value==='group';
+ const valid=/^[1-9][0-9]{0,18}$/.test(target);
+ $('targetLabel').textContent=group?'群号':'QQ 号';
+ $('target').placeholder=group?'请输入群号':'请输入 QQ 号';
+ for(const id of ['kind','target','size','sample'])$(id).disabled=lock;
+ const sample=$('sample').value, custom=$('size').value==='custom';
+ $('customField').hidden=!custom;
+ $('custom').disabled=lock;
+ const raw=$('custom').value.trim();
+ const sizeValid=!custom||(/^\d+(?:\.\d+)?$/.test(raw)&&Number(raw)>=0.0625&&Number(raw)<=1024);
+ const mode=$('testMode').value, rounds=mode==='repeat5'?5:mode==='repeat3'?3:1;
+ $('testMode').disabled=lock;
+ const count=(selected==='all'?candidates().length:1)*rounds;
+ $('modeNote').textContent=rounds>1?'每条链路最多发送 '+rounds+' 条，失败停止该链路。显示成功传输的平均值和速度中位数。':mode==='warm'?'先发 HEAD 或 TCP 回声预热，不额外发送消息。服务端可能关闭连接。':'各链路单独新建连接，不复用日常上传连接。';
+ for(const b of $('rows').querySelectorAll('button'))b.title='单独测速，最多发送 '+rounds+' 条';
+ $('size').parentElement.hidden=sample==='voice';
+ $('sampleNote').textContent=({voice:'约 6 秒 SILK 低音量噪声，固定大小。',file:'发送随机内容的 .bin 文件。大于 6 MiB 时需要等量临时磁盘空间。',video:'发送 2 秒 MP4，使用 free 区块填充至指定大小。封面走 Highway，仅统计视频上传。',cover:'会发送一条视频消息。视频走 Highway，仅统计 PNG 封面上传。'})[sample]||'';
+ const setup=state?.quicSetup;
+ $('quicTitle').textContent='QUIC 不可用 · '+(setup?.platform||'当前宿主');
+ $('quicHint').textContent=setup?.hint||'请检查 MsQuic 2 和 HTTP/3 设置，然后重启宿主。';
+ $('quicCommand').hidden=!setup?.command;
+ $('quicCommand').textContent=setup?.command||'';
+ $('quicFallback').hidden=!setup?.download;
+ $('quicWarning').textContent=setup?.download?'来源为'+setup.source+'。安装到适配器配置目录，需自行维护安全更新。仅在无法使用系统包管理器时选择。':'';
+ $('downloadMsQuic').disabled=lock;
+ $('quicHelp').hidden=state?.quicSupported!==false||sample==='file';
+ for(const b of $('protocols').children){b.hidden=b.value!=='all'&&!candidates().includes(b.value);b.disabled=lock;b.setAttribute('aria-pressed',String(b.value===selected))}
+ $('start').hidden=running;$('stop').hidden=!running;$('stop').disabled=pending;
+ $('start').disabled=lock||!state?.online||!valid||!sizeValid;
+ for(const button of $('rows').querySelectorAll('button')){
+  const supported=candidates().includes(button.value);
+  button.disabled=$('start').disabled||!supported;
+  button.textContent=supported?'测速':'不支持';
+ }
+ $('preview').textContent=!state?.online?'请先登录 QQ。':running?'测速进行中，已发出的消息不会撤回。':
+  !sizeValid?'自定义大小范围为 0.0625 至 1024 MiB，按 KiB 取整。':!valid?'请填写有效的接收号码。':'将向'+(group?'群 ':'用户 ')+target+' 实际发送 '+count+' 条'+(sample==='cover'?'带封面的视频':types[sample])+'。'+(['file','video'].includes(sample)?'样本合计 '+formatSize(sizeKiB()*count)+'。':'');
+}
+for(const [key,label] of Object.entries({all:'全部对比',...names})){
+ const b=element('button',label);b.value=key;b.onclick=()=>{selected=key;controls()};$('protocols').append(b);
+}
+const comparison=new Map();
+let comparisonKey;
+function results(run){
+ const key=run&&[run.kind,run.target,run.sample,run.size,run.testMode].join('/');
+ if(key!==comparisonKey)comparison.clear();
+ comparisonKey=key;
+ for(const row of run?.rows??[])comparison.set(row.protocol,row);
+ const rows=all.map(protocol=>comparison.get(protocol)??{protocol,status:'未测速'});
+ $('title').textContent=state?.running?'正在测速':'链路测速';
+ $('detail').textContent=run?(run.kind==='group'?'群 ':'用户 ')+run.target+' · '+types[run.sample]+' · '+(run.sample==='voice'?'约 6 秒':formatSize(run.size))+' · '+({cold:'冷连接',warm:'预热',repeat3:'连续 3 次',repeat5:'连续 5 次'}[run.testMode]||'')+' · 最近 '+run.time:'';
+ const mean=xs=>xs.length?xs.reduce((a,b)=>a+b,0)/xs.length:null;
+ const ms=n=>n==null?'—':Math.round(n);
+ const speedText=n=>n==null?'—':n.toFixed(2);
+ function stats(r){
+  const attempts=r.attempts||[r], last=attempts.at(-1)||{};
+  const good=attempts.filter(a=>a.status==='成功'&&a.transferMs>0&&a.uploadMs>0);
+  const avg=k=>mean(good.map(a=>a[k]).filter(Number.isFinite));
+  const rates=k=>good.map(a=>a.bytes*1000/1048576/a[k]);
+  const speeds=rates('transferMs').sort((a,b)=>a-b), n=speeds.length;
+  return {...r,bytes:last.bytes,error:last.error,speed:mean(speeds),overall:mean(rates('uploadMs')),
+   median:n?mean([speeds[(n-1)>>1],speeds[n>>1]]):null,n,prepare:avg('prepareMs'),transfer:avg('transferMs'),
+   warm:avg('warmupMs'),total:avg('totalMs')??last.totalMs};
+ }
+ const data=rows.map(stats),peak=Math.max(...data.map(r=>r.speed||0));
+ $('rows').replaceChildren();
+ for(const r of data){
+  const tr=element('tr'),speed=r.speed,cell=element('td',speedText(speed));
+  cell.append(element('div',speedText(r.overall),'muted'));
+  if(r.n>1)cell.append(element('div','中位 '+speedText(r.median),'muted'));
+  const timing=element('td',ms(r.prepare));
+  timing.append(element('div',ms(r.transfer),'muted'));
+  if(r.warm!=null)timing.append(element('div','预热 '+ms(r.warm),'muted'));
+  if(speed){
+   const bar=element('meter');bar.max=peak;bar.value=speed;bar.setAttribute('aria-label',names[r.protocol]+' 相对吞吐量');cell.append(bar);
+  }
+  const status=element('td',r.status,r.error?'error':r.status==='成功'?'ok':'muted');
+  if(r.attempts?.length>1)status.append(element('div',r.n+'/'+r.attempts.length+' 有效','muted'));
+  if(r.bytes)status.append(element('div',formatSize(r.bytes/1024),'muted'));
+  if(r.error)status.append(element('div',r.error,'muted'));
+  tr.append(element('td',names[r.protocol]),cell,timing,element('td',ms(r.total)),status);
+  const action=element('td'),button=element('button','测速');
+  button.value=r.protocol;
+  button.setAttribute('aria-label',names[r.protocol]+' 单独测速');
+  button.onclick=()=>startTest(r.protocol);
+  action.append(button);tr.append(action);
+  $('rows').append(tr);
+ }
+}
+async function call(action,args){
+ if(pending)return;
+ const id=++seq;clearTimeout(timer);
+ pending=action!=='status';$('error').textContent='';controls();
+ if(pending&&state)renderRoutes();
+ try{
+  await window.ShiroBotDashboard.ready;
+  const s=await window.ShiroBotDashboard.call(action,args);
+  if(id!==seq)return;
+  if(!state||action==='save'||(!dirty&&s.mode!==state.mode))loadRoutes(s);
+  state=s;
+  $('account').textContent=s.online?'已在线 · '+s.account:'未登录';
+  if(action==='downloadMsQuic')$('quicProgress').textContent='校验通过，已保存 '+s.quicSetup.library+'。请完整重启 ShiroBot。';
+  if(action==='save')$('feedback').textContent='已保存，后续上传立即生效。';
+  results(s.run);
+ }catch(e){if(action==='downloadMsQuic')$('quicProgress').textContent='下载未完成，请检查网络和目录写入权限。';
+  if(id===seq)$('error').textContent=e.message||'操作失败，请刷新重试。'}
+ finally{
+  if(id===seq){
+   const redraw=pending;pending=false;
+   if(redraw&&state)renderRoutes();controls();
+   if(state?.running)timer=setTimeout(()=>call('status'),850);
+  }
+ }
+}
+$('kind').onchange=()=>{$('target').value='';controls()};
+$('size').onchange=controls;
+$('custom').oninput=controls;
+$('testMode').onchange=controls;
+$('sample').onchange=()=>{sizes();if(!candidates().includes(selected))selected='all';controls()};
+$('target').oninput=controls;
+$('downloadMsQuic').onclick=()=>{$('quicProgress').textContent='正在下载并校验…';call('downloadMsQuic')};
+$('refresh').onclick=()=>call('status');
+$('undo').onclick=()=>{loadRoutes(state);$('feedback').textContent=''};
+$('save').onclick=()=>call('save',{previous:state.mode,mode:Object.keys(types).map(k=>k+'='+routes[k].join(',')).join(';')});
+$('reset').onclick=()=>call('save',{previous:state.mode,mode:'auto'});
+const startTest=protocol=>call('start',{testMode:$('testMode').value,kind:$('kind').value,target:$('target').value.trim(),size:sizeKiB(),sample:$('sample').value,protocols:protocol==='all'?candidates().join(','):protocol});
+$('start').onclick=()=>startTest(selected);
+$('stop').onclick=()=>call('stop');
+results(null);
+call('status');
+</script></body></html>

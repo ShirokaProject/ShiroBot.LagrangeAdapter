@@ -25,12 +25,24 @@ public partial class LagrangeAdapter
         return LagrangeSecrets.Redact(text, config);
     }
 
-    private void RegisterDashboard(IPluginDashboard dashboard) => dashboard.AddWebPage("login", "QQ 登录",
-        new DashboardWebPage(typeof(LagrangeAdapter).Assembly, "dashboard/")
+    private void RegisterDashboard(IPluginDashboard dashboard)
+    {
+        dashboard.AddWebPage("login", "QQ 登录", new DashboardWebPage(typeof(LagrangeAdapter).Assembly, "dashboard/")
         {
             Icon = "qr_code_scanner", Description = "扫码或使用 QQ 账号密码登录，查看当前连接状态。",
             StrictDom = true, HandleAsync = HandleLoginPageAsync
         });
+        dashboard.AddWebPage("upload", "上传链路", new DashboardWebPage(typeof(LagrangeAdapter).Assembly, "upload/")
+        {
+            Icon = "speed", Description = "配置媒体上传优先级，向指定群或好友发送测速样本。",
+            StrictDom = true, HandleAsync = HandleUploadPageAsync,
+            Confirmations = new Dictionary<string, string>
+            {
+                ["start"] = "将按测速模式真实发送样本，每条链路最多五份，群文件会保留在群里。确认发送？",
+                ["downloadMsQuic"] = "备用安装不推荐日常使用。将从页面所示来源下载 MsQuic 2.6.5，校验后写入适配器配置目录。需自行维护安全更新并重启宿主。确认继续？"
+            }
+        });
+    }
 
     private void RecordLoginLog(string level, string message)
     {

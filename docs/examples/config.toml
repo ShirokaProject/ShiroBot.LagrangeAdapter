@@ -42,5 +42,8 @@ get_optimum_server = true
 log_level = "Information"
 # 开启后向宿主上报机器人自身发送的消息事件；默认关闭，避免插件重复响应自身消息。
 report_self_message = false
-# 上传分块固定为 1 MiB。并发数量至少为 1。
+# Highway 同时上传的文件数，TCP 和并发 HTTP 的单文件窗口最多为 10 片。
 highway_concurrent = 4
+# 可在「上传链路」扩展页设置。示例见下方。
+# media_upload_mode = "image=tcp,parallel,highway;voice=highway,flash;video=quic,tcp,flash;cover=http512,highway;file=parallel,tcp,highway"
+media_upload_mode = "auto"

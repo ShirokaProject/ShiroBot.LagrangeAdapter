@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.35")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.36")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.35",
+    Version = "0.1.36",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -61,6 +61,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     public async Task<object> InitializeConfigAsync(IConfigContext context,
         CancellationToken cancellationToken = default)
     {
+        MsQuicSetup.Initialize(context.ConfigPath);
         var config = LoadAdapterConfig(context);
         await OnConfigLoadedAsync(config, cancellationToken);
         return config;
@@ -106,6 +107,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 if (_services.ActiveContext is { } context)
                 {
                     context.Config.LogLevel = Enum.Parse<LogLevel>(current.LogLevel, true);
+                    context.Config.MediaUploadMode = current.MediaUploadMode;
                     context.Config.AutoReconnect = current.AutoReconnect;
                     context.Config.AutoReLogin = current.AutoReLogin;
                 }
@@ -168,6 +170,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         try
         {
             if (_started) throw new InvalidOperationException("适配器已经启动。");
+            MsQuicSetup.Initialize(Config.ConfigPath);
             var config = LoadAdapterConfig(Config);
             config.Validate(requireSignServer: false);
             Config.Save(config);
@@ -1054,6 +1057,9 @@ public sealed class LagrangeAdapterConfig
         Order = 20, Min = 1)]
     public uint HighwayConcurrent { get; set; } = 4;
 
+    [ConfigField("可在扩展页「上传链路」排序并测速，可用 auto、highway、http512、parallel、tcp、flash、quic。", Label = "上传方式", Group = "upload", Order = 30)]
+    public string MediaUploadMode { get; set; } = "auto";
+
     internal long AccountUin
     {
         get
@@ -1079,6 +1085,7 @@ public sealed class LagrangeAdapterConfig
         if (!Enum.TryParse<LogLevel>(LogLevel, true, out var level) || !Enum.IsDefined(level))
             throw new ArgumentException($"未知日志等级: {LogLevel}");
         if (SignTimeoutSeconds is <= 0 or > 600) throw new ArgumentOutOfRangeException(nameof(SignTimeoutSeconds));
+        _ = MediaUploadRoutes.Parse(MediaUploadMode);
         if (HighwayConcurrent == 0) throw new ArgumentOutOfRangeException(nameof(HighwayConcurrent));
         if (protocol == Protocols.AndroidWatch)
             throw new ArgumentException("当前 Lagrange 内核未实现 AndroidWatch 登录，请选择 AndroidPhone 或 AndroidPad。");
@@ -1123,6 +1130,7 @@ public sealed class LagrangeAdapterConfig
         UseIPv6Network = UseIpv6Network,
         GetOptimumServer = GetOptimumServer,
         LogLevel = Enum.Parse<LogLevel>(LogLevel, true),
+        MediaUploadMode = MediaUploadMode,
         HighwayChunkSize = HighwayChunkSize,
         HighwayConcurrent = HighwayConcurrent
     };

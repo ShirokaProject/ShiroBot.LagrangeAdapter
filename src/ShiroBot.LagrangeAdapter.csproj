@@ -3,9 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>15.0</LangVersion>
-    <Version>0.1.35</Version>
-    <AssemblyVersion>0.1.35.0</AssemblyVersion>
-    <FileVersion>0.1.35.0</FileVersion>
+    <Version>0.1.36</Version>
+    <AssemblyVersion>0.1.36.0</AssemblyVersion>
+    <FileVersion>0.1.36.0</FileVersion>
     <Authors>ShirokaProject</Authors>
     <Company>ShirokaProject</Company>
     <Product>ShiroBot Lagrange V2 Adapter</Product>
@@ -31,6 +31,9 @@
     <EmbeddedResource Include="Configuration/Presets/*.json" />
     <EmbeddedResource Include="Protocol/RawMessages/nt-message-schema.json" LogicalName="qq-nt-message-schema.json" />
     <EmbeddedResource Include="Protocol/RawMessages/NtProto.LICENSE;Protocol/RawMessages/NtProto.NOTICE.md" />
+    <EmbeddedResource Include="Dashboard/sample.mp4" LogicalName="upload/sample.mp4" />
+    <EmbeddedResource Include="Dashboard/sample.silkparts" LogicalName="upload/sample.silkparts" />
+    <EmbeddedResource Include="Dashboard/upload.html" LogicalName="upload/index.html" />
     <EmbeddedResource Include="Dashboard/index.html" LogicalName="dashboard/index.html" />
     <EmbeddedResource Include="ThirdParty/ManagedCodecs.NOTICE.md" />
     <EmbeddedResource Include="ThirdParty/SimdCodecs.NOTICE.md" />
