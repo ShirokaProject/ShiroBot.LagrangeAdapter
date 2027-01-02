@@ -34,7 +34,7 @@ internal static class QrLoginChecks
         var root = Path.Combine(Path.GetTempPath(), "lagrange-qr-relogin-" + Guid.NewGuid().ToString("N"));
         var config = new LagrangeAdapterConfig
         {
-            ConsoleQrCode = false, DeviceName = "Configured-Old-Device"
+            AppInfoPreset = "自定义", ConsoleQrCode = false, DeviceName = "Configured-Old-Device"
         };
         var store = new StoredConfigContext(Path.Combine(root, "config.toml"));
         var saved = SavedKeystore();

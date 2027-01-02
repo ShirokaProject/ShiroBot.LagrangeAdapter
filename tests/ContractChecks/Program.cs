@@ -7,6 +7,11 @@ if (args is ["--mac-backend"])
     await MacBackendChecks.RunAsync();
     return;
 }
+if (args is ["--auto-protocol"])
+{
+    await AutoProtocolAndClearLoginChecks.RunAsync();
+    return;
+}
 if (args is ["--mac-backend-live", var macConfig, var macOutput])
 {
     await MacBackendChecks.LiveAsync(macConfig, macOutput);
@@ -107,6 +112,7 @@ if (args is ["--export-appinfo", var output])
 foreach (var (preset, protocol, qua, appId, subId) in new[] {
     ("Mac 7.0.3-54395", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.3_54395_GW_B", 1600001602L, 537403747L),
     ("Mac 7.0.5-55173", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.5_55173_GW_B", 1600001602L, 537404830L),
+    ("Mac 7.0.6-55723", Lagrange.Core.Common.Protocols.MacOs, "V1_MAC_NQ_7.0.6_55723_GW_B", 1600001602L, 537410832L),
     ("Linux 3.2.36-55173", Lagrange.Core.Common.Protocols.Linux, "V1_LNX_NQ_3.2.36_55173_GW_B", 1600001615L, 537404088L),
     ("Linux 3.2.36-55723", Lagrange.Core.Common.Protocols.Linux, "V1_LNX_NQ_3.2.36_55723_GW_B", 1600001615L, 537410844L),
     ("AndroidPad 9.3.80-16750", Lagrange.Core.Common.Protocols.AndroidPad, "V1_AND_SQ_9.3.80_16750_YYB_D", 16L, 537400153L),
@@ -128,6 +134,7 @@ foreach (var (preset, protocol, qua, appId, subId) in new[] {
 Console.WriteLine("Embedded Mac/Android preset versions, platform, AppIDs and isolation checks passed.");
 
 var assembly = typeof(LagrangeAdapter).Assembly;
+await AutoProtocolAndClearLoginChecks.RunAsync();
 await MacBackendChecks.RunAsync();
 await ParityChecks.Run();
 await QqModelChecks.Run();

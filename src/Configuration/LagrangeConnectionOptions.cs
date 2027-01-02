@@ -105,6 +105,75 @@ internal static class LagrangeConnectionOptions
         }
     }
 
+    internal static Protocols? TryInferProtocolFromSignServer(string? signServer)
+    {
+        if (string.IsNullOrWhiteSpace(signServer) || !Uri.TryCreate(signServer, UriKind.Absolute, out var uri))
+            return null;
+        foreach (var rawSegment in uri.Segments)
+        {
+            var seg = Uri.UnescapeDataString(rawSegment).Trim('/').ToLowerInvariant();
+            if (seg.Length == 0) continue;
+            if (seg is "mac" or "macos") return Protocols.MacOs;
+            if (seg is "linux") return Protocols.Linux;
+            if (seg is "windows" or "win") return Protocols.Windows;
+            if (seg is "ipad" or "ipados") return Protocols.IPad;
+            if (seg is "iphone" or "ios") return Protocols.IPhone;
+            if (seg is "harmony" or "harmonyos" or "ohos") return Protocols.Harmony;
+            if (seg is "android-pad" or "androidpad" or "apad") return Protocols.AndroidPad;
+            if (seg is "android-phone" or "androidphone") return Protocols.AndroidPhone;
+        }
+        return null;
+    }
+
+    internal static Protocols InferProtocol(JsonObject? appInfo, string? signServer, Protocols? fallback = null)
+    {
+        var os = ReadString(appInfo, "Os")?.Trim().ToLowerInvariant();
+        var vendorOs = ReadString(appInfo, "VendorOs")?.Trim().ToLowerInvariant();
+        var deviceModel = ReadString(appInfo, "DeviceModel")?.Trim();
+        var qua = ReadString(appInfo, "Qua")?.Trim();
+        var urlHint = TryInferProtocolFromSignServer(signServer);
+        var effectiveOs = !string.IsNullOrEmpty(os) ? os : vendorOs;
+
+        switch (effectiveOs)
+        {
+            case "mac" or "macos" or "osx":
+                return Protocols.MacOs;
+            case "linux":
+                return Protocols.Linux;
+            case "windows" or "win":
+                return Protocols.Windows;
+            case "ipad" or "ipados":
+                return Protocols.IPad;
+            case "ios" or "iphone":
+                if (deviceModel?.StartsWith("iPad", StringComparison.OrdinalIgnoreCase) == true || urlHint == Protocols.IPad)
+                    return Protocols.IPad;
+                return Protocols.IPhone;
+            case "harmony" or "harmonyos" or "openharmony" or "ohos":
+                return Protocols.Harmony;
+            case "android":
+                if (urlHint is Protocols.AndroidPad or Protocols.AndroidPhone)
+                    return urlHint.Value;
+                if (qua?.Contains("_HD_", StringComparison.OrdinalIgnoreCase) == true ||
+                    deviceModel?.Contains("Pad", StringComparison.OrdinalIgnoreCase) == true ||
+                    deviceModel?.Contains("Tab", StringComparison.OrdinalIgnoreCase) == true)
+                    return Protocols.AndroidPad;
+                if (fallback is Protocols.AndroidPhone or Protocols.AndroidPad)
+                    return fallback.Value;
+                return Protocols.AndroidPad;
+        }
+
+        if (urlHint is { } hinted) return hinted;
+        if (fallback is { } fb && fb != Protocols.None && fb != Protocols.AndroidWatch) return fb;
+        throw new InvalidDataException($"无法从远端 AppInfo 识别客户端平台（Os={ReadString(appInfo, "Os") ?? "空"}）。");
+
+        static string? ReadString(JsonObject? obj, string name)
+        {
+            if (obj is null) return null;
+            var key = obj.Select(x => x.Key).FirstOrDefault(x => x.Equals(name, StringComparison.OrdinalIgnoreCase));
+            return key is not null && obj[key] is JsonValue val && val.TryGetValue<string>(out var s) ? s : null;
+        }
+    }
+
     internal static void ValidatePlatform(Protocols protocol, BotAppInfo info)
     {
         var os = (info.Os ?? "").ToLowerInvariant();

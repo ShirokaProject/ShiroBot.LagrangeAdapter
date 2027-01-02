@@ -126,6 +126,9 @@ async function run() {
   assert.equal(elements['open-url'].href, context.externalHelperState.verificationUrl);
   assert.equal(elements.url.textContent, context.externalHelperState.verificationUrl);
   assert.ok(elements['verify-hint'].textContent.includes('JSON'));
+  elements['clear-login'].onclick();
+  await flush();
+  assert.equal(requests.filter(x => x.action === 'clear-login').length, 1, 'clear-login button did not invoke clear-login action');
   console.log('Login page JavaScript/DOM contracts passed: sandbox-compatible click/Enter dispatch and validation, Android QR capability, SMS/links, single-JSON captcha & external helper link, safe href and copy fallback. No browser rendering or QQ login performed.');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

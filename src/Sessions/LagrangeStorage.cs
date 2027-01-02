@@ -95,4 +95,7 @@ internal static class LagrangeStorage
 
     internal static void SaveSession(IConfigContext context, BotKeystore keystore) =>
         context.SetValue("session_store", JsonSerializer.Serialize(keystore, LagrangeConnectionOptions.SessionJson));
+
+    internal static void ClearSession(IConfigContext context) =>
+        context.SetValue("session_store", "");
 }

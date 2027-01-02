@@ -236,7 +236,9 @@ internal sealed class LagrangeUserService(LagrangeSession session) : IUserServic
     public Task<User> GetSelfAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var context = session.Context;
+        var context = session.ActiveContext;
+        if (context is null)
+            return Task.FromResult(new User("0") { IsBot = true });
         return Task.FromResult(new User(context.BotUin.ToString())
         {
             Name = context.BotInfo?.Name,

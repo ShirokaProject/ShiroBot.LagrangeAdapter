@@ -30,7 +30,11 @@ public partial class LagrangeAdapter
         dashboard.AddWebPage("login", "QQ 登录", new DashboardWebPage(typeof(LagrangeAdapter).Assembly, "dashboard/")
         {
             Icon = "qr_code_scanner", Description = "扫码或使用 QQ 账号密码登录，查看当前连接状态。",
-            StrictDom = true, HandleAsync = HandleLoginPageAsync
+            StrictDom = true, HandleAsync = HandleLoginPageAsync,
+            Confirmations = new Dictionary<string, string>
+            {
+                ["clear-login"] = "将退出当前 QQ 账号并清除已保存的登录会话信息，下次需要重新登录。确认继续？"
+            }
         });
         dashboard.AddWebPage("upload", "上传链路", new DashboardWebPage(typeof(LagrangeAdapter).Assembly, "upload/")
         {
@@ -56,15 +60,34 @@ public partial class LagrangeAdapter
         }
     }
 
+    private bool HasSavedSession()
+    {
+        if (Config is null) return false;
+        try
+        {
+            return LagrangeStorage.ReadSession(Config) is { } saved && LagrangeConnectionOptions.HasSession(saved);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private JsonObject LoginPageState()
     {
         var context = _services.ActiveContext;
         var logs = new JsonArray();
         lock (_recentLogsLock)
             foreach (var line in _recentLogs) logs.Add(line);
+        var displayProtocol = context?.Config.Protocol.ToString()
+            ?? _detectedProtocol?.ToString()
+            ?? (CurrentConfigValue.IsAutoProtocol
+                ? LagrangeConnectionOptions.TryInferProtocolFromSignServer(CurrentConfigValue.SignServer)?.ToString() ?? LagrangeAppInfoPresets.AutoPreset
+                : CurrentConfigValue.EffectiveProtocol);
         return new JsonObject
         {
             ["online"] = context?.IsOnline == true,
+            ["hasSession"] = HasSavedSession(),
             ["status"] = context?.IsOnline == true ? "online" : _loginStatus,
             ["uin"] = context?.BotUin.ToString(), ["name"] = context?.BotInfo?.Name,
             ["configuredUin"] = CurrentConfigValue.Uin,
@@ -74,12 +97,12 @@ public partial class LagrangeAdapter
             ["verificationUrl"] = _verificationUrl,
             ["verificationPhone"] = _verificationPhone,
             ["verificationId"] = _verificationId,
-            ["protocol"] = CurrentConfigValue.EffectiveProtocol,
-            ["qrSupported"] = !CurrentConfigValue.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) &&
-                              !CurrentConfigValue.EffectiveProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) &&
-                              !CurrentConfigValue.EffectiveProtocol.Equals("IPhone", StringComparison.OrdinalIgnoreCase) &&
-                              !CurrentConfigValue.EffectiveProtocol.Equals("Harmony", StringComparison.OrdinalIgnoreCase),
-            ["passwordlessSmsSupported"] = CurrentConfigValue.EffectiveProtocol is "AndroidPhone" or "AndroidPad"
+            ["protocol"] = displayProtocol,
+            ["qrSupported"] = !displayProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) &&
+                              !displayProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) &&
+                              !displayProtocol.Equals("IPhone", StringComparison.OrdinalIgnoreCase) &&
+                              !displayProtocol.Equals("Harmony", StringComparison.OrdinalIgnoreCase),
+            ["passwordlessSmsSupported"] = displayProtocol is "AndroidPhone" or "AndroidPad"
         };
     }
 
@@ -124,6 +147,7 @@ public partial class LagrangeAdapter
                 return LoginPageState();
             case "qr-login":
             case "quick-login":
+            case "clear-login":
                 var result = await ExecuteActionAsync(action, token);
                 if (!result.Ok) _loginError = result.Message;
                 return LoginPageState();
@@ -191,7 +215,10 @@ public partial class LagrangeAdapter
                     (!smsOnly && password.Length is 0 or > 256))
                     throw new ArgumentException("请填写有效的 QQ 账号；密码登录还需要密码。");
                 var selected = LoadAdapterConfig(Config);
-                if (smsOnly && selected.Protocol is not ("AndroidPhone" or "AndroidPad"))
+                var smsProtocolHint = selected.IsAutoProtocol
+                    ? (_detectedProtocol ?? LagrangeConnectionOptions.TryInferProtocolFromSignServer(selected.SignServer))?.ToString()
+                    : selected.EffectiveProtocol;
+                if (smsOnly && smsProtocolHint is not ("AndroidPhone" or "AndroidPad"))
                     throw new NotSupportedException("独立短信登录仅支持 AndroidPhone / AndroidPad。");
                 if (smsOnly && _smsLoginNotBefore > DateTimeOffset.UtcNow)
                     throw new InvalidOperationException("短信请求过于频繁，请一分钟后再试。");

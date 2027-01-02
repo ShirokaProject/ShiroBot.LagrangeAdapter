@@ -10,14 +10,14 @@ using ShiroBot.SDK.Dashboard;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Plugin;
 
-[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.37")]
+[assembly: ShiroBotPackage("lagrange", ShiroBotPackageKind.Adapter, "0.1.38")]
 [assembly: RequiresShiroBotPackage("shirobot.model.qq", MinimumVersion = "1.0.6")]
 
 namespace ShiroBot.LagrangeAdapter;
 
 [BotAdapter("lagrange",
     Name = "Lagrange V2",
-    Version = "0.1.37",
+    Version = "0.1.38",
     Description = "基于 Lagrange.Core V2 的进程内 QQ 适配器，支持多实例、PC 扫码、Android 密码登录与登录验证。",
     Author = "ShirokaProject",
     GithubRepo = "ShirokaProject/ShiroBot.LagrangeAdapter",
@@ -33,6 +33,7 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private LagrangeMusicCardSigner? _musicCardSigner;
     private LagrangeTokenRelay? _tokenRelay;
     private TaskCompletionSource<string>? _qrReady;
+    private Protocols? _detectedProtocol;
     private bool _started;
     private FileStream? _storageLease;
     private readonly SemaphoreSlim _keystoreWrite = new(1, 1);
@@ -161,7 +162,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     public IReadOnlyList<PluginActionDescriptor> Actions { get; } =
     [
         new("quick-login", "快速登录", "使用上次扫码保存的登录凭据恢复会话，不重新生成二维码。"),
-        new("qr-login", "扫码登录", "重新生成设备资料并获取二维码，使用手机 QQ 扫描确认。")
+        new("qr-login", "扫码登录", "重新生成设备资料并获取二维码，使用手机 QQ 扫描确认。"),
+        new("clear-login", "清除登录信息", "退出当前 QQ 账号并清除已保存的登录会话信息。")
     ];
 
     public async Task StartAsync()
@@ -193,9 +195,10 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     private async Task StartConnectionAsync(LagrangeAdapterConfig config)
     {
         CurrentConfigValue = config;
+        _detectedProtocol = null;
         _eventService.ReportSelfMessage = config.ReportSelfMessage;
         var needsSignServer = string.IsNullOrWhiteSpace(config.SignServer) &&
-            (config.FetchAppInfo ||
+            (config.IsAutoProtocol || config.FetchAppInfo ||
              (Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var pendingProtocol) &&
               pendingProtocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony));
         if (!config.AutoLogin)
@@ -203,8 +206,10 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             _loginStatus = "ready";
             if (needsSignServer)
             {
-                _loginError = $"{config.EffectiveProtocol} 协议需要填写与 AppInfo 对应的签名服务地址。";
-                Logger.Warning($"Lagrange 实例尚未填写签名服务地址（协议: {config.EffectiveProtocol}），请在「签名服务」填写后再登录。");
+                _loginError = config.IsAutoProtocol
+                    ? "协议版本为「自动获取」时请先填写签名服务地址。"
+                    : $"{config.EffectiveProtocol} 协议需要填写与 AppInfo 对应的签名服务地址。";
+                Logger.Warning($"Lagrange 实例尚未填写签名服务地址（协议: {(config.IsAutoProtocol ? LagrangeAppInfoPresets.AutoPreset : config.EffectiveProtocol)}），请在「签名服务」填写后再登录。");
             }
             else
             {
@@ -217,8 +222,9 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         var ignoredMismatchedSession = await InitializeConnectionAsync(config, false);
         if (ignoredMismatchedSession)
         {
+            var resolvedProto = _services.ActiveContext?.Config.Protocol.ToString() ?? config.EffectiveProtocol;
             _loginStatus = "ready";
-            _loginError = $"{config.EffectiveProtocol} 旧会话 GUID 与当前签名设备不一致，已准备新设备，请重新登录。";
+            _loginError = $"{resolvedProto} 旧会话 GUID 与当前签名设备不一致，已准备新设备，请重新登录。";
         }
         else
         {
@@ -242,15 +248,20 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
     {
         config.Validate();
         var dataDir = LagrangeStorage.ResolveDataDir(Config);
-        if (!Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var protocol))
+        var hasConfiguredProtocol = Enum.TryParse<Protocols>(config.EffectiveProtocol, true, out var configuredProtocol) &&
+            BotAppInfo.ProtocolToAppInfo.ContainsKey(configuredProtocol);
+        if (!config.IsAutoProtocol && !hasConfiguredProtocol)
             throw new ArgumentException($"未知 Lagrange 协议: {config.EffectiveProtocol}");
         _loginCancellation = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Stopping);
         JsonObject? appInfo;
-        if (config.FetchAppInfo)
+        var fetchRemote = config.FetchAppInfo || config.IsAutoProtocol;
+        if (fetchRemote)
         {
             using var client = new LagrangeSignClient(config, _loginCancellation.Token);
             client.ConfigureTrafficLog(LogSignTrafficMessage, () => CurrentConfigValue.LogSignTraffic);
-            var endpoint = protocol is Protocols.IPad or Protocols.IPhone or Protocols.Harmony or Protocols.MacOs or Protocols.Linux && config.AccountUin > 0
+            var endpoint = (config.IsAutoProtocol ||
+                configuredProtocol is Protocols.IPad or Protocols.IPhone or Protocols.Harmony or Protocols.MacOs or Protocols.Linux) &&
+                config.AccountUin > 0
                 ? $"appinfo?uin={config.AccountUin}"
                 : "appinfo";
             appInfo = await client.RequestAsync(endpoint);
@@ -271,12 +282,20 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
                 }
             }
         }
+        var protocol = config.IsAutoProtocol
+            ? LagrangeConnectionOptions.InferProtocol(appInfo, config.SignServer, hasConfiguredProtocol ? configuredProtocol : null)
+            : configuredProtocol;
+        _detectedProtocol = config.IsAutoProtocol ? protocol : null;
+        if (protocol == Protocols.AndroidWatch)
+            throw new ArgumentException("当前 Lagrange 内核未实现 AndroidWatch 登录，请选择其他协议。");
         // 上游 V2 无 NTLoginType 字段，静默兼容忽略。
         var remoteGuid = protocol is Protocols.IPad or Protocols.IPhone or Protocols.Harmony or Protocols.MacOs
             ? LagrangeConnectionOptions.ExtractRemoteGuid(appInfo)
             : null;
         var resolved = LagrangeConnectionOptions.ResolveAppInfo(protocol, appInfo);
         LagrangeConnectionOptions.ValidatePlatform(protocol, resolved);
+        if (config.IsAutoProtocol)
+            Logger.Info($"已从签名服务自动识别协议: {protocol} ({resolved.CurrentVersion})");
         if (!string.IsNullOrWhiteSpace(config.SignServer))
         {
             _signProvider = protocol switch
@@ -353,6 +372,13 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         }
         else if (protocol == Protocols.MacOs && remoteGuid is not null)
         {
+            var profileGuid = Convert.FromHexString(remoteGuid);
+            if (!fresh && LagrangeConnectionOptions.HasSession(keystore) && !keystore.Guid.SequenceEqual(profileGuid))
+            {
+                Logger.Warning("Mac 旧会话 GUID 与当前签名设备不一致，已忽略旧会话（原会话文件在重新登录前保持不变），请在登录页面重新登录。");
+                keystore = LagrangeConnectionOptions.CreateFreshKeystore(keystore);
+                ignoredMismatchedSession = true;
+            }
             LagrangeConnectionOptions.ApplyMacDevice(keystore, appInfo, config.DeviceName);
         }
         else if (protocol == Protocols.Linux && LagrangeConnectionOptions.ExtractRemoteGuid(appInfo) is { } linuxRemoteGuid)
@@ -421,8 +447,8 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         var context = _services.Context;
         LagrangeConnectionOptions.ValidatePlatform(context.Config.Protocol, context.AppInfo);
         _loginStatus = qr ? "waiting_scan" : "logging_in";
-        Logger.Info($"Lagrange 开始登录(协议: {config.EffectiveProtocol})...");
-        RecordLoginLog("INF", $"Lagrange 开始登录(协议: {config.EffectiveProtocol})...");
+        Logger.Info($"Lagrange 开始登录(协议: {context.Config.Protocol})...");
+        RecordLoginLog("INF", $"Lagrange 开始登录(协议: {context.Config.Protocol})...");
         if (context.Config.Protocol == Protocols.MacOs && config.TokenRelayEnabled && config.AccountUin > 0 && _tokenRelay is not null)
         {
             try
@@ -564,19 +590,28 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
         CancellationToken cancellationToken = default)
     {
         if (actionId == "quick-login") return await QuickLoginAsync(cancellationToken);
+        if (actionId == "clear-login") return await ClearLoginAsync(cancellationToken);
         if (actionId != "qr-login") return new PluginActionResult(false, $"未知 Action: {actionId}");
         await _lifecycle.WaitAsync(cancellationToken);
         try
         {
             if (!_started) return new PluginActionResult(false, "请先启动适配器。");
             var config = LoadAdapterConfig(Config);
-            if (config.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) ||
-                config.EffectiveProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) ||
-                config.EffectiveProtocol.Equals("Harmony", StringComparison.OrdinalIgnoreCase))
-                return new PluginActionResult(false, "当前 Lagrange 内核未实现 Android / iPad / Harmony 扫码登录，请在 QQ 登录页使用账号密码。");
+            if (!config.IsAutoProtocol &&
+                (config.EffectiveProtocol.StartsWith("Android", StringComparison.OrdinalIgnoreCase) ||
+                 config.EffectiveProtocol.Equals("IPad", StringComparison.OrdinalIgnoreCase) ||
+                 config.EffectiveProtocol.Equals("IPhone", StringComparison.OrdinalIgnoreCase) ||
+                 config.EffectiveProtocol.Equals("Harmony", StringComparison.OrdinalIgnoreCase)))
+                return new PluginActionResult(false, "当前 Lagrange 内核未实现 Android / iPad / iPhone / Harmony 扫码登录，请在 QQ 登录页使用账号密码。");
             var previous = _services.ActiveContext?.Keystore;
             await ClearConnectionAsync();
             await InitializeConnectionAsync(config, true, previous); // Regenerate the device and bypass saved tickets.
+            var resolvedProtocol = _services.Context.Config.Protocol;
+            if (resolvedProtocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony)
+            {
+                await ClearConnectionAsync();
+                return new PluginActionResult(false, $"当前签名服务协议为 {resolvedProtocol}，不支持扫码登录，请在 QQ 登录页使用账号密码。");
+            }
             _qrReady = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var qrReady = _qrReady;
             var stopping = _loginCancellation!.Token;
@@ -619,6 +654,60 @@ public partial class LagrangeAdapter : IBotAdapter, ILifetimeAwareAdapter, IPlug
             _loginStatus = "failed";
             _loginError = error;
             return new PluginActionResult(false, $"扫码登录失败: {error}");
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }
+
+    private async Task<PluginActionResult> ClearLoginAsync(CancellationToken token)
+    {
+        await _lifecycle.WaitAsync(token);
+        try
+        {
+            if (Config is null) return new PluginActionResult(false, "适配器配置尚未初始化。");
+            var wasOnline = _services.ActiveContext?.IsOnline == true;
+            if (_services.ActiveContext is { IsOnline: true } active)
+            {
+                try
+                {
+                    await active.Logout().WaitAsync(StopTimeout, token);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger?.Warning($"退出当前 QQ 账号失败，将继续清除本地登录信息: {ex.Message}");
+                }
+            }
+
+            await ClearConnectionAsync(StopTimeout);
+
+            var dataDir = LagrangeStorage.ResolveDataDir(Config);
+            await _keystoreWrite.WaitAsync(token);
+            try
+            {
+                LagrangeStorage.ClearSession(Config);
+                var qrPath = Path.Combine(dataDir, "qrcode.png");
+                if (File.Exists(qrPath))
+                {
+                    try { File.Delete(qrPath); }
+                    catch (IOException ex) { Logger?.Warning($"删除二维码缓存失败: {ex.Message}"); }
+                }
+                _qrImage = null;
+                _loginError = null;
+                _detectedProtocol = null;
+                ClearVerification();
+                _loginStatus = "ready";
+            }
+            finally
+            {
+                _keystoreWrite.Release();
+            }
+
+            var message = wasOnline ? "已退出当前账号并清除保存的登录信息。" : "已清除保存的登录信息。";
+            Logger?.Info(message);
+            RecordLoginLog("INF", message);
+            return new PluginActionResult(true, message);
         }
         finally
         {
@@ -972,9 +1061,11 @@ public sealed class LagrangeAdapterConfig
         GroupOrder = 10, Order = 10)]
     public bool AutoLogin { get; set; } = false;
 
-    [ConfigField("选择内置版本会自动设置平台和 AppInfo；自定义时使用下面的平台、内联/文件或远端 AppInfo。签名服务地址仍需与版本匹配。", Label = "协议版本", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 5, Type = "select",
-        Options = ["Mac 7.0.3-54395", "Mac 7.0.5-55173", "Linux 3.2.36-55173", "Linux 3.2.36-55723", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "iPad 9.5.0", "iPhone 9.5.0", "Harmony 9.2.71", "自定义"])]
-    public string AppInfoPreset { get; set; } = "自定义";
+    [ConfigField("选择「自动获取」会自动从签名服务 /appinfo 拉取版本并识别平台；选择内置版本会自动设置平台和 AppInfo；自定义时使用下面的平台、内联/文件或远端 AppInfo。", Label = "协议版本", Group = "protocol", GroupLabel = "协议与 AppInfo", GroupOrder = 20, Order = 5, Type = "select",
+        Options = ["自动获取", "Mac 7.0.3-54395", "Mac 7.0.5-55173", "Mac 7.0.6-55723", "Linux 3.2.36-55173", "Linux 3.2.36-55723", "AndroidPad 9.3.80-16750", "iPad 9.3.86", "iPad 9.5.0", "iPhone 9.5.0", "Harmony 9.2.71", "自定义"])]
+    public string AppInfoPreset { get; set; } = "自动获取";
+
+    internal bool IsAutoProtocol => AppInfoPreset == LagrangeAppInfoPresets.AutoPreset;
 
     internal string EffectiveProtocol => LagrangeAppInfoPresets.Protocol(AppInfoPreset) ?? Protocol;
 
@@ -1079,18 +1170,30 @@ public sealed class LagrangeAdapterConfig
         _ = AccountUin;
         if (DeviceName.Length > 64 || DeviceName.Any(char.IsControl))
             throw new ArgumentException("设备名称最多 64 个字符，不能包含控制字符。");
-        if (!Enum.TryParse<Protocols>(EffectiveProtocol, true, out var protocol) ||
-            !BotAppInfo.ProtocolToAppInfo.ContainsKey(protocol))
+        if (!IsAutoProtocol &&
+            (!Enum.TryParse<Protocols>(EffectiveProtocol, true, out var protocol) ||
+             !BotAppInfo.ProtocolToAppInfo.ContainsKey(protocol)))
             throw new ArgumentException($"未知协议: {Protocol}");
         if (!Enum.TryParse<LogLevel>(LogLevel, true, out var level) || !Enum.IsDefined(level))
             throw new ArgumentException($"未知日志等级: {LogLevel}");
         if (SignTimeoutSeconds is <= 0 or > 600) throw new ArgumentOutOfRangeException(nameof(SignTimeoutSeconds));
         _ = MediaUploadRoutes.Parse(MediaUploadMode);
         if (HighwayConcurrent == 0) throw new ArgumentOutOfRangeException(nameof(HighwayConcurrent));
-        if (protocol == Protocols.AndroidWatch)
-            throw new ArgumentException("当前 Lagrange 内核未实现 AndroidWatch 登录，请选择 AndroidPhone 或 AndroidPad。");
-        if (requireSignServer && protocol is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony && string.IsNullOrWhiteSpace(SignServer))
-            throw new ArgumentException($"{protocol} 协议需要填写与 AppInfo 对应的签名服务地址。");
+        if (!IsAutoProtocol)
+        {
+            var resolvedProto = Enum.Parse<Protocols>(EffectiveProtocol, true);
+            if (resolvedProto == Protocols.AndroidWatch)
+                throw new ArgumentException("当前 Lagrange 内核未实现 AndroidWatch 登录，请选择 AndroidPhone 或 AndroidPad。");
+            if (requireSignServer && resolvedProto is Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.IPhone or Protocols.Harmony && string.IsNullOrWhiteSpace(SignServer))
+                throw new ArgumentException($"{resolvedProto} 协议需要填写与 AppInfo 对应的签名服务地址。");
+        }
+        else
+        {
+            if (requireSignServer && string.IsNullOrWhiteSpace(SignServer))
+                throw new ArgumentException("协议版本为「自动获取」时必须填写签名服务地址。");
+            if (!string.IsNullOrWhiteSpace(AppInfo) || !string.IsNullOrWhiteSpace(AppInfoPath))
+                throw new ArgumentException("协议版本为「自动获取」时不能同时指定内联 AppInfo 或 AppInfo 文件路径。");
+        }
         if (FetchAppInfo && ((requireSignServer && string.IsNullOrWhiteSpace(SignServer)) || !string.IsNullOrWhiteSpace(AppInfo) || !string.IsNullOrWhiteSpace(AppInfoPath)))
             throw new ArgumentException("FetchAppInfo 需要 SignServer，且不能同时指定 AppInfo 或 AppInfoPath。");
         if (AppInfoPreset == "自定义" && !string.IsNullOrWhiteSpace(AppInfo) && !string.IsNullOrWhiteSpace(AppInfoPath))

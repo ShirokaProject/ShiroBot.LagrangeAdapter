@@ -211,7 +211,7 @@ internal static class AndroidLoginChecks
 
     private sealed class AutoConfig(string path) : ShiroBot.SDK.Config.IConfigContext
     {
-        private readonly LagrangeAdapterConfig _config = new() { AutoLogin = true };
+        private readonly LagrangeAdapterConfig _config = new() { AutoLogin = true, AppInfoPreset = "自定义" };
         public string ConfigPath => path;
         public T Load<T>() where T : class, new() => _config as T ?? new T();
         public void Save<T>(T value) where T : class { }
